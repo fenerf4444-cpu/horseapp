@@ -1,0 +1,6 @@
+{
+  "name": "Derbi Arena",
+  "description": "Gercek TJK yaris programi verileriyle calisan, Glassmorphism arayuzlu, 3D jokey kariyer ve yaris simulasyonu oyunu.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

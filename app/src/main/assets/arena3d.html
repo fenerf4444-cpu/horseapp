@@ -1,0 +1,2821 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>Derbi Arena 3D</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    background: #0a162e; touch-action: none; user-select: none;
+  }
+  canvas { display: block; width: 100%; height: 100%; }
+  #fallbackCanvas {
+    position: fixed; inset: 0; z-index: 1; pointer-events: none;
+  }
+  #threeCanvasMount {
+    position: fixed; inset: 0; z-index: 2; pointer-events: none;
+  }
+  #speedLines {
+    position: fixed; inset: 0; z-index: 3; pointer-events: none; opacity: 0;
+    transition: opacity 0.25s ease;
+    background: radial-gradient(circle at 50% 48%, rgba(255,255,255,0) 48%, rgba(56,189,248,0.18) 84%, rgba(245,196,81,0.32) 100%);
+  }
+  #flashOverlay {
+    position: fixed; inset: 0; z-index: 4; pointer-events: none; opacity: 0;
+    background: rgba(255, 255, 255, 0.45);
+    transition: opacity 0.08s ease-out;
+  }
+</style>
+</head>
+<body>
+<canvas id="fallbackCanvas"></canvas>
+<div id="threeCanvasMount"></div>
+<div id="speedLines"></div>
+<div id="flashOverlay"></div>
+
+<!-- IMMEDIATE-ON 3D PERSPECTIVE FALLBACK (renders at t=0ms so the screen is NEVER dark) -->
+<script>
+window.__pendingArenaFrame = null;
+window.__threeArenaReady = false;
+
+window.updateArenaState = function(payload) {
+  window.__pendingArenaFrame = payload;
+  if (window.__threeArenaUpdate) {
+    window.__threeArenaUpdate(payload);
+  }
+  if (!window.__threeArenaReady && window.__fallbackArenaUpdate) {
+    window.__fallbackArenaUpdate(payload);
+  }
+};
+
+(function() {
+  const canvas = document.getElementById('fallbackCanvas');
+  const ctx = canvas.getContext('2d');
+  let state = null;
+  let clock = 0;
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = window.innerWidth * dpr;
+    canvas.height = window.innerHeight * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  window.__fallbackArenaUpdate = function(payload) {
+    state = payload;
+    const speedLinesEl = document.getElementById('speedLines');
+    if (speedLinesEl) {
+      const showLines = (payload.isFlow || (payload.playerSpeedKmh >= 59 && payload.cameraMode !== "LOBBY_AMBIENT"));
+      speedLinesEl.style.opacity = showLines ? "1" : "0";
+    }
+  };
+
+  function drawFallbackFrame() {
+    if (window.__threeArenaReady) return;
+    requestAnimationFrame(drawFallbackFrame);
+
+    clock += 0.016;
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const lighting = state?.lighting || "NIGHT";
+    const surface = state?.surface || "CIM";
+    const cond = state?.cond || "IYI";
+    const camMode = state?.cameraMode || "LOBBY_AMBIENT";
+
+    // Vibrant Sky Gradient (never pitch black!)
+    const sky = ctx.createLinearGradient(0, 0, 0, h * 0.52);
+    if (lighting === "DAY") {
+      sky.addColorStop(0, "#1e40af"); sky.addColorStop(1, "#60a5fa");
+    } else if (lighting === "SUNSET") {
+      sky.addColorStop(0, "#3b0764"); sky.addColorStop(1, "#f97316");
+    } else {
+      sky.addColorStop(0, "#0b1a38"); sky.addColorStop(1, "#1e3a6d");
+    }
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, w, h);
+
+    const horizonY = camMode === "HELICAM" ? h * 0.25 : h * 0.37;
+    ctx.fillStyle = lighting === "DAY" ? "#14532d" : "#0e3b22";
+    ctx.fillRect(0, horizonY, w, h - horizonY);
+
+    // Grandstand & Floodlight Cones
+    ctx.fillStyle = lighting === "NIGHT" ? "rgba(15, 28, 56, 0.92)" : "rgba(30, 41, 59, 0.72)";
+    ctx.fillRect(w * 0.06, horizonY - 52, w * 0.88, 52);
+    ctx.fillStyle = "#f5c451";
+    ctx.fillRect(w * 0.06, horizonY - 54, w * 0.88, 3);
+    for (let lx = 0.14; lx <= 0.88; lx += 0.24) {
+      ctx.fillStyle = lighting === "NIGHT" ? "rgba(224, 242, 254, 0.25)" : "rgba(255,255,255,0.14)";
+      ctx.beginPath();
+      ctx.moveTo(w * lx, horizonY - 62);
+      ctx.lineTo(w * lx - 60, horizonY + 135);
+      ctx.lineTo(w * lx + 60, horizonY + 135);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Perspective Track Surface
+    const trackCol = surface === "CIM" ? "#22783e" : (surface === "SENTETIK" ? "#3b475c" : "#bd8a52");
+    const railShift = Math.sin(clock * 0.85) * 16;
+    ctx.fillStyle = trackCol;
+    ctx.beginPath();
+    ctx.moveTo(w * 0.24 + railShift, horizonY);
+    ctx.lineTo(w * 0.76 + railShift, horizonY);
+    ctx.lineTo(w * 1.18, h);
+    ctx.lineTo(-w * 0.18, h);
+    ctx.closePath();
+    ctx.fill();
+
+    // Moving Speed Stripes & Lane Lines
+    const pHorse = state?.horses?.find(x => x.isPlayer) || state?.horses?.[0];
+    const spd = pHorse?.speedMps || 14;
+    const stripeOffset = (clock * spd * 45) % 85;
+    ctx.strokeStyle = "rgba(255,255,255,0.11)";
+    ctx.lineWidth = 2;
+    for (let y = horizonY + stripeOffset; y < h; y += 85) {
+      const t = (y - horizonY) / (h - horizonY);
+      const lx = (w * 0.24 + railShift) * (1 - t) + (-w * 0.18) * t;
+      const rx = (w * 0.76 + railShift) * (1 - t) + (w * 1.18) * t;
+      ctx.beginPath(); ctx.moveTo(lx, y); ctx.lineTo(rx, y); ctx.stroke();
+    }
+
+    // White Rails
+    ctx.strokeStyle = "#f8fafc";
+    ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(w * 0.24 + railShift, horizonY); ctx.lineTo(-w * 0.18, h); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(w * 0.76 + railShift, horizonY); ctx.lineTo(w * 1.18, h); ctx.stroke();
+
+    // Render Start Gate Gantry when in START_GATE mode
+    if (camMode === "START_GATE") {
+      ctx.strokeStyle = "#cbd5e1";
+      ctx.lineWidth = 5;
+      ctx.strokeRect(w * 0.18, horizonY + 12, w * 0.64, 58);
+      ctx.fillStyle = "#0f172a";
+      ctx.fillRect(w * 0.26, horizonY + 2, w * 0.48, 22);
+      ctx.fillStyle = "#f5c451";
+      ctx.font = "bold 13px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("START KAPISI HAZIR", w * 0.5, horizonY + 17);
+    }
+
+    // Projected Horses
+    const horses = state?.horses || [];
+    if (horses.length > 0 && pHorse) {
+      const heading = -pHorse.yaw + Math.PI * 0.5;
+      const fwdX = Math.sin(heading), fwdZ = Math.cos(heading);
+      const rightX = -Math.cos(heading), rightZ = Math.sin(heading);
+
+      const projected = horses.map(hr => {
+        const dx = hr.x - pHorse.x;
+        const dz = hr.z - pHorse.z;
+        const relFwd = dx * fwdX + dz * fwdZ;
+        const relRight = dx * rightX + dz * rightZ;
+        return { hr, relFwd, relRight };
+      }).sort((a, b) => b.relFwd - a.relFwd);
+
+      for (const item of projected) {
+        const hr = item.hr;
+        const depth = Math.max(0.28, 1.0 - item.relFwd * 0.025);
+        const sx = w * 0.5 + item.relRight * 26 * depth;
+        const sy = h * (camMode === "HELICAM" ? 0.54 : 0.63) - item.relFwd * 10 * depth;
+        if (sy < horizonY - 12 || sy > h + 45) continue;
+
+        const scale = Math.max(0.50, Math.min(1.55, depth * (camMode === "HELICAM" ? 0.88 : 1.15)));
+        const gallopBob = Math.sin(hr.phase * Math.PI * 4) * 5 * scale;
+        const coatHex = '#' + ((hr.coatHex || 0x7c3a1d) >>> 0).toString(16).padStart(6, '0');
+
+        ctx.fillStyle = "rgba(0,0,0,0.40)";
+        ctx.beginPath();
+        ctx.ellipse(sx, sy + 24 * scale, 22 * scale, 7 * scale, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (hr.isPlayer) {
+          ctx.strokeStyle = state?.isFlow ? "#f5c451" : "#38bdf8";
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.ellipse(sx, sy + 24 * scale, 28 * scale, 9 * scale, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
+        ctx.strokeStyle = coatHex;
+        ctx.lineWidth = 4 * scale;
+        const legSwing = Math.sin(hr.phase * Math.PI * 2) * 10 * scale;
+        ctx.beginPath();
+        ctx.moveTo(sx - 8 * scale, sy + 4 * scale + gallopBob);
+        ctx.lineTo(sx - 10 * scale + legSwing, sy + 22 * scale);
+        ctx.moveTo(sx + 8 * scale, sy + 4 * scale + gallopBob);
+        ctx.lineTo(sx + 10 * scale - legSwing, sy + 22 * scale);
+        ctx.stroke();
+
+        ctx.fillStyle = coatHex;
+        ctx.beginPath();
+        ctx.ellipse(sx, sy + gallopBob, 17 * scale, 13 * scale, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(sx, sy - 16 * scale + gallopBob, 7.5 * scale, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = hr.silkPrimary || "#ef4444";
+        ctx.beginPath();
+        ctx.arc(sx, sy - 10 * scale + gallopBob, 8.5 * scale, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = hr.silkCap || "#ffffff";
+        ctx.beginPath();
+        ctx.arc(sx, sy - 20 * scale + gallopBob, 5.5 * scale, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = "#f8fafc";
+        ctx.font = "bold " + Math.round(11 * scale) + "px sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText("#" + hr.no, sx, sy + 38 * scale);
+      }
+    }
+
+    if (cond === "AGIR" || cond === "NEMLI") {
+      ctx.strokeStyle = "rgba(186, 230, 253, 0.35)";
+      ctx.lineWidth = 1.2;
+      for (let i = 0; i < 65; i++) {
+        const rx = ((i * 73 + clock * 140) % w);
+        const ry = ((i * 137 + clock * 620) % h);
+        ctx.beginPath(); ctx.moveTo(rx, ry); ctx.lineTo(rx - 4, ry + 14); ctx.stroke();
+      }
+    }
+  }
+  requestAnimationFrame(drawFallbackFrame);
+})();
+</script>
+
+<!-- FULL HARDWARE WEBGL2 THREE.JS ARENA ENGINE (100% OFFLINE BUNDLED) -->
+<script type="module">
+import * as THREE from './three.module.min.js';
+
+let scene, camera, renderer, sunLight, hemiLight, ambientLight, packLight, skyDome;
+let trackGroup = new THREE.Group();
+let horsesGroup = new THREE.Group();
+let fxGroup = new THREE.Group();
+let gateDoors = [];
+let startBeaconMat = null;
+let currentTrackSig = "";
+let currentLighting = "NIGHT";
+let currentQuality = "HIGH";
+let cameraMode = "LOBBY_AMBIENT";
+let maxAniso = 4;
+
+let toteCanvas, toteCtx, toteTexture, lastToteUpdateMs = 0;
+let rainPoints = null, rainGeo = null;
+const RAIN_COUNT = 750;
+
+const horseNodes = new Map();
+const camPos = new THREE.Vector3(-18, 8, -20);
+const camLook = new THREE.Vector3(0, 1.5, 10);
+let camShakeAmp = 0;
+let camRoll = 0;
+let ambientClock = 0;
+let latestFrame = null;
+let lastFlashMs = 0;
+let firstCamSnapPending = true;
+
+// ==================== PARTICLE POOL ====================
+const MAX_PARTICLES = 1500;
+const pPos = new Float32Array(MAX_PARTICLES * 3);
+const pVel = new Float32Array(MAX_PARTICLES * 3);
+const pLife = new Float32Array(MAX_PARTICLES);
+const pMaxLife = new Float32Array(MAX_PARTICLES);
+let pCursor = 0;
+let particleMesh;
+const dummyObj = new THREE.Object3D();
+const tmpCol = new THREE.Color();
+
+function initParticles() {
+  const geo = new THREE.DodecahedronGeometry(0.11, 0);
+  const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.78 });
+  particleMesh = new THREE.InstancedMesh(geo, mat, MAX_PARTICLES);
+  particleMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  particleMesh.frustumCulled = false;
+  for (let i = 0; i < MAX_PARTICLES; i++) {
+    pLife[i] = 0;
+    dummyObj.position.set(0, -100, 0);
+    dummyObj.scale.setScalar(0.001);
+    dummyObj.updateMatrix();
+    particleMesh.setMatrixAt(i, dummyObj.matrix);
+    particleMesh.setColorAt(i, tmpCol.setHex(0xc89d66));
+  }
+  fxGroup.add(particleMesh);
+
+  rainGeo = new THREE.BufferGeometry();
+  const rainArr = new Float32Array(RAIN_COUNT * 3);
+  for (let i = 0; i < RAIN_COUNT; i++) {
+    rainArr[i * 3] = (Math.random() - 0.5) * 90;
+    rainArr[i * 3 + 1] = Math.random() * 26;
+    rainArr[i * 3 + 2] = (Math.random() - 0.5) * 90;
+  }
+  rainGeo.setAttribute('position', new THREE.BufferAttribute(rainArr, 3));
+  const rainMat = new THREE.PointsMaterial({
+    color: 0xbae6fd, size: 0.22, transparent: true, opacity: 0.55, depthWrite: false
+  });
+  rainPoints = new THREE.Points(rainGeo, rainMat);
+  rainPoints.visible = false;
+  rainPoints.frustumCulled = false;
+  fxGroup.add(rainPoints);
+}
+
+function spawnParticle(x, y, z, vx, vy, vz, hexColor, lifeSec) {
+  const budget = currentQuality === "LOW" ? 450 : (currentQuality === "MEDIUM" ? 950 : MAX_PARTICLES);
+  const idx = pCursor % budget;
+  pCursor++;
+  pPos[idx * 3] = x; pPos[idx * 3 + 1] = y; pPos[idx * 3 + 2] = z;
+  pVel[idx * 3] = vx; pVel[idx * 3 + 1] = vy; pVel[idx * 3 + 2] = vz;
+  pLife[idx] = lifeSec;
+  pMaxLife[idx] = lifeSec;
+  tmpCol.setHex(hexColor);
+  particleMesh.setColorAt(idx, tmpCol);
+  if (particleMesh.instanceColor) particleMesh.instanceColor.needsUpdate = true;
+}
+
+function emitHoofParticles(x, z, heading, surface, cond, speedMps) {
+  let clodHex = surface === "CIM" ? 0x2d7a3c : (surface === "SENTETIK" ? 0x475569 : 0x9c6b3b);
+  let dustHex = surface === "CIM" ? 0xa3c987 : (surface === "SENTETIK" ? 0x94a3b8 : 0xe4c496);
+  if (cond === "AGIR" || cond === "NEMLI") {
+    clodHex = surface === "CIM" ? 0x3f4e2a : 0x5c3e24;
+    dustHex = surface === "CIM" ? 0x738a5e : 0xa17f59;
+  }
+  const fwdX = Math.sin(heading), fwdZ = Math.cos(heading);
+  const backX = -fwdX, backZ = -fwdZ;
+  const rightX = -Math.cos(heading), rightZ = Math.sin(heading);
+  const sideSign = Math.random() > 0.5 ? 1 : -1;
+  const hx = x - fwdX * 0.45 + rightX * sideSign * 0.22;
+  const hz = z - fwdZ * 0.45 + rightZ * sideSign * 0.22;
+  const spdFactor = Math.min(1.4, Math.max(0.6, (speedMps || 14) / 14));
+
+  // Crisp flying turf/dirt clods
+  const clodCount = (cond === "AGIR") ? 4 : 3;
+  for (let i = 0; i < clodCount; i++) {
+    spawnParticle(
+      hx + (Math.random() - 0.5) * 0.26,
+      0.10,
+      hz + (Math.random() - 0.5) * 0.26,
+      backX * (2.6 + Math.random() * 2.4) * spdFactor + (Math.random() - 0.5) * 1.1,
+      1.3 + Math.random() * 2.1,
+      backZ * (2.6 + Math.random() * 2.4) * spdFactor + (Math.random() - 0.5) * 1.1,
+      clodHex,
+      0.38 + Math.random() * 0.22
+    );
+  }
+  // Billowing sunlit dust / chalk mist behind hooves (like screenshots)
+  for (let j = 0; j < 2; j++) {
+    spawnParticle(
+      hx + (Math.random() - 0.5) * 0.40,
+      0.22 + Math.random() * 0.16,
+      hz + (Math.random() - 0.5) * 0.40,
+      backX * (1.1 + Math.random() * 1.4) + (Math.random() - 0.5) * 0.85,
+      0.45 + Math.random() * 0.75,
+      backZ * (1.1 + Math.random() * 1.4) + (Math.random() - 0.5) * 0.85,
+      dustHex,
+      0.58 + Math.random() * 0.34
+    );
+  }
+}
+
+function emitNostrilSteam(x, z, yaw) {
+  const fwdX = Math.sin(-yaw + Math.PI * 0.5);
+  const fwdZ = Math.cos(-yaw + Math.PI * 0.5);
+  for (let i = 0; i < 4; i++) {
+    spawnParticle(
+      x + fwdX * 1.44 + (Math.random() - 0.5) * 0.14,
+      1.38 + (Math.random() - 0.5) * 0.10,
+      z + fwdZ * 1.44 + (Math.random() - 0.5) * 0.14,
+      fwdX * (0.6 + Math.random() * 0.7) + (Math.random() - 0.5) * 0.4,
+      0.45 + Math.random() * 0.55,
+      fwdZ * (0.6 + Math.random() * 0.7) + (Math.random() - 0.5) * 0.4,
+      0xe2e8f0,
+      0.75 + Math.random() * 0.35
+    );
+  }
+}
+
+function emitCollisionBurst(x, z) {
+  for (let i = 0; i < 24; i++) {
+    const ang = Math.random() * Math.PI * 2;
+    const spd = 1.5 + Math.random() * 4.2;
+    spawnParticle(
+      x, 0.5 + Math.random() * 0.6, z,
+      Math.cos(ang) * spd, 1.5 + Math.random() * 2.8, Math.sin(ang) * spd,
+      0xd9b382,
+      0.65 + Math.random() * 0.35
+    );
+  }
+  camShakeAmp = Math.max(camShakeAmp, 0.45);
+}
+
+function updateParticles(dt, centerX, centerZ, cond) {
+  if (particleMesh) {
+    const budget = currentQuality === "LOW" ? 450 : (currentQuality === "MEDIUM" ? 950 : MAX_PARTICLES);
+    for (let i = 0; i < budget; i++) {
+      if (pLife[i] <= 0) continue;
+      pLife[i] -= dt;
+      if (pLife[i] <= 0) {
+        dummyObj.position.set(0, -100, 0);
+        dummyObj.scale.setScalar(0.001);
+        dummyObj.updateMatrix();
+        particleMesh.setMatrixAt(i, dummyObj.matrix);
+        continue;
+      }
+      pVel[i * 3 + 1] -= 9.8 * dt;
+      pPos[i * 3] += pVel[i * 3] * dt;
+      pPos[i * 3 + 1] = Math.max(0.05, pPos[i * 3 + 1] + pVel[i * 3 + 1] * dt);
+      pPos[i * 3 + 2] += pVel[i * 3 + 2] * dt;
+
+      const frac = pLife[i] / pMaxLife[i];
+      dummyObj.position.set(pPos[i * 3], pPos[i * 3 + 1], pPos[i * 3 + 2]);
+      dummyObj.scale.setScalar(0.6 + (1 - frac) * 0.9);
+      dummyObj.updateMatrix();
+      particleMesh.setMatrixAt(i, dummyObj.matrix);
+    }
+    particleMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  if (rainPoints && rainGeo) {
+    const showRain = (cond === "AGIR" || cond === "NEMLI") && currentQuality !== "LOW";
+    rainPoints.visible = showRain;
+    if (showRain) {
+      rainPoints.position.set(centerX, 0, centerZ);
+      const posAttr = rainGeo.getAttribute('position');
+      const arr = posAttr.array;
+      const fallSpeed = cond === "AGIR" ? 28 : 19;
+      for (let i = 0; i < RAIN_COUNT; i++) {
+        arr[i * 3 + 1] -= fallSpeed * dt;
+        if (arr[i * 3 + 1] < 0) {
+          arr[i * 3 + 1] = 24 + Math.random() * 4;
+          arr[i * 3] = (Math.random() - 0.5) * 90;
+          arr[i * 3 + 2] = (Math.random() - 0.5) * 90;
+        }
+      }
+      posAttr.needsUpdate = true;
+    }
+  }
+}
+
+// ==================== PROCEDURAL TEXTURES ====================
+const skyTexCache = new Map();
+function makeSkyDomeTexture(lighting) {
+  if (skyTexCache.has(lighting)) return skyTexCache.get(lighting);
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 512;
+  const g = c.getContext('2d');
+  const grad = g.createLinearGradient(0, 0, 0, 512);
+  if (lighting === "DAY") {
+    grad.addColorStop(0.00, "#0f367a");
+    grad.addColorStop(0.32, "#2563eb");
+    grad.addColorStop(0.56, "#60a5fa");
+    grad.addColorStop(0.74, "#bae6fd");
+    grad.addColorStop(1.00, "#7ea88f");
+  } else if (lighting === "SUNSET") {
+    grad.addColorStop(0.00, "#190c33");
+    grad.addColorStop(0.30, "#4c1d5e");
+    grad.addColorStop(0.54, "#be3a52");
+    grad.addColorStop(0.72, "#f97316");
+    grad.addColorStop(0.84, "#fcd34d");
+    grad.addColorStop(1.00, "#3b232a");
+  } else {
+    grad.addColorStop(0.00, "#030918");
+    grad.addColorStop(0.38, "#081736");
+    grad.addColorStop(0.62, "#122b57");
+    grad.addColorStop(0.78, "#1e3a6d");
+    grad.addColorStop(1.00, "#0a1626");
+  }
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 512, 512);
+
+  if (lighting === "NIGHT") {
+    for (let i = 0; i < 160; i++) {
+      const sx = (Math.sin(i * 91.7) * 0.5 + 0.5) * 512;
+      const sy = (Math.cos(i * 47.3) * 0.5 + 0.5) * 235;
+      const a = 0.25 + (i % 5) * 0.14;
+      g.fillStyle = `rgba(226, 240, 255, ${a})`;
+      g.fillRect(sx, sy, i % 4 === 0 ? 2 : 1.3, i % 4 === 0 ? 2 : 1.3);
+    }
+  } else {
+    // Soft painted cumulus clouds across sky band
+    for (let i = 0; i < 26; i++) {
+      const cx = ((i * 87) % 512);
+      const cy = 140 + (i % 6) * 26;
+      const rw = 42 + (i % 4) * 22;
+      const rh = 11 + (i % 3) * 5;
+      g.fillStyle = lighting === "SUNSET" ? "rgba(254, 215, 170, 0.14)" : "rgba(255, 255, 255, 0.18)";
+      g.beginPath();
+      g.ellipse(cx, cy, rw, rh, 0, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  skyTexCache.set(lighting, tex);
+  return tex;
+}
+
+function makeSurfaceTexture(surface, cond) {
+  const c = document.createElement('canvas');
+  c.width = 1024; c.height = 1024;
+  const g = c.getContext('2d');
+  if (surface === "CIM") {
+    g.fillStyle = "#1f6a36"; g.fillRect(0, 0, 1024, 1024);
+    for (let y = 0; y < 1024; y += 64) {
+      g.fillStyle = ((y / 64) % 2 === 0) ? "rgba(74, 222, 128, 0.08)" : "rgba(8, 36, 16, 0.10)";
+      g.fillRect(0, y, 1024, 64);
+    }
+    // Subtle natural inner rail wear lane + fine turf grain
+    const railWear = g.createLinearGradient(0, 0, 0, 220);
+    railWear.addColorStop(0, "rgba(130, 110, 68, 0.24)");
+    railWear.addColorStop(1, "rgba(130, 110, 68, 0.0)");
+    g.fillStyle = railWear;
+    g.fillRect(0, 0, 1024, 220);
+
+    for (let i = 0; i < 18000; i++) {
+      g.fillStyle = Math.random() > 0.48 ? "rgba(86, 228, 134, 0.16)" : "rgba(9, 38, 17, 0.24)";
+      g.fillRect(Math.random() * 1024, Math.random() * 1024, 2, 7);
+    }
+  } else if (surface === "SENTETIK") {
+    g.fillStyle = "#354152"; g.fillRect(0, 0, 1024, 1024);
+    for (let y = 0; y < 1024; y += 96) {
+      g.fillStyle = "rgba(255,255,255,0.03)";
+      g.fillRect(0, y, 1024, 18);
+    }
+    for (let i = 0; i < 18000; i++) {
+      g.fillStyle = Math.random() > 0.5 ? "rgba(148,163,184,0.16)" : "rgba(15,23,42,0.28)";
+      g.fillRect(Math.random() * 1024, Math.random() * 1024, 3, 3);
+    }
+  } else {
+    g.fillStyle = "#c28e54"; g.fillRect(0, 0, 1024, 1024);
+    for (let y = 0; y < 1024; y += 36) {
+      g.fillStyle = ((y / 36) % 2 === 0) ? "rgba(255,235,205,0.07)" : "rgba(96,58,24,0.08)";
+      g.fillRect(0, y, 1024, 14);
+    }
+    for (let i = 0; i < 20000; i++) {
+      g.fillStyle = Math.random() > 0.46 ? "rgba(246,214,174,0.20)" : "rgba(88,52,22,0.22)";
+      g.fillRect(Math.random() * 1024, Math.random() * 1024, 3, 4);
+    }
+  }
+  if (cond === "NEMLI" || cond === "AGIR") {
+    g.fillStyle = cond === "AGIR" ? "rgba(8, 14, 28, 0.28)" : "rgba(10, 18, 32, 0.16)";
+    g.fillRect(0, 0, 1024, 1024);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(92, 4);
+  tex.anisotropy = maxAniso;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makeInfieldTurfTexture() {
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 512;
+  const g = c.getContext('2d');
+  g.fillStyle = "#124c25"; g.fillRect(0, 0, 512, 512);
+  g.fillStyle = "#195c2f";
+  for (let x = 0; x < 512; x += 64) g.fillRect(x, 0, 32, 512);
+  for (let i = 0; i < 4500; i++) {
+    g.fillStyle = Math.random() > 0.5 ? "rgba(74,222,128,0.10)" : "rgba(6,32,14,0.16)";
+    g.fillRect(Math.random() * 512, Math.random() * 512, 2, 4);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(28, 16);
+  tex.anisotropy = maxAniso;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makeSilkTexture(primaryHex, secondaryHex, pattern) {
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = primaryHex; g.fillRect(0, 0, 256, 256);
+  g.fillStyle = secondaryHex;
+  if (pattern === "cizgili") {
+    for (let x = 0; x < 256; x += 48) g.fillRect(x, 0, 20, 256);
+  } else if (pattern === "kareli") {
+    for (let y = 0; y < 256; y += 64)
+      for (let x = 0; x < 256; x += 64)
+        if (((x + y) / 64) % 2 === 0) g.fillRect(x, y, 64, 64);
+  } else if (pattern === "capraz") {
+    g.beginPath(); g.moveTo(0, 215); g.lineTo(215, 0); g.lineTo(256, 0); g.lineTo(256, 41); g.lineTo(41, 256); g.lineTo(0, 256); g.fill();
+  } else if (pattern === "benekli") {
+    for (let y = 38; y < 256; y += 68)
+      for (let x = 38; x < 256; x += 68) { g.beginPath(); g.arc(x, y, 17, 0, Math.PI * 2); g.fill(); }
+  } else if (pattern === "yildizli") {
+    g.beginPath(); g.arc(128, 128, 44, 0, Math.PI * 2); g.fill();
+  }
+  // Tailored racing silk wind pleats & shoulder-blade seam contours (key for rear CHASE view)
+  for (let p = 0; p < 5; p++) {
+    const py = 55 + p * 38;
+    const pleat = g.createLinearGradient(0, py - 10, 0, py + 12);
+    pleat.addColorStop(0.0, "rgba(255,255,255,0.08)");
+    pleat.addColorStop(0.5, "rgba(0,0,0,0.12)");
+    pleat.addColorStop(1.0, "rgba(255,255,255,0.03)");
+    g.fillStyle = pleat;
+    g.fillRect(0, py - 10, 256, 22);
+  }
+  // Collar & lower-back vest hem band
+  g.fillStyle = "rgba(15,23,42,0.22)";
+  g.fillRect(0, 0, 256, 18);
+  g.fillRect(0, 232, 256, 24);
+  const shade = g.createLinearGradient(0, 0, 256, 256);
+  shade.addColorStop(0.0, "rgba(255,255,255,0.16)");
+  shade.addColorStop(0.45, "rgba(0,0,0,0.04)");
+  shade.addColorStop(1.0, "rgba(0,0,0,0.22)");
+  g.fillStyle = shade;
+  g.fillRect(0, 0, 256, 256);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makeNumberTexture(noStr) {
+  const c = document.createElement('canvas');
+  c.width = 192; c.height = 192;
+  const g = c.getContext('2d');
+  g.fillStyle = "#ffffff"; g.fillRect(0, 0, 192, 192);
+  g.strokeStyle = "#0f172a"; g.lineWidth = 10; g.strokeRect(5, 5, 182, 182);
+  g.fillStyle = "#0f172a"; g.font = "900 108px sans-serif";
+  g.textAlign = "center"; g.textBaseline = "middle";
+  g.fillText(noStr, 96, 100);
+  const tex = new THREE.CanvasTexture(c);
+  tex.anisotropy = maxAniso;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makeDistanceSignTexture(label) {
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 128;
+  const g = c.getContext('2d');
+  g.fillStyle = "#0b1328"; g.fillRect(0, 0, 256, 128);
+  g.strokeStyle = "#f5c451"; g.lineWidth = 8; g.strokeRect(6, 6, 244, 116);
+  g.fillStyle = "#f8fafc"; g.font = "bold 56px sans-serif";
+  g.textAlign = "center"; g.textBaseline = "middle";
+  g.fillText(label, 128, 66);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makeBannerTexture(title, bgHex, fgHex) {
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 96;
+  const g = c.getContext('2d');
+  g.fillStyle = bgHex; g.fillRect(0, 0, 512, 96);
+  g.strokeStyle = "#f5c451"; g.lineWidth = 5; g.strokeRect(4, 4, 504, 88);
+  g.fillStyle = fgHex; g.font = "bold 42px sans-serif";
+  g.textAlign = "center"; g.textBaseline = "middle";
+  g.fillText(title, 256, 50);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function updateToteboardTexture(leaderLabel, clockLabel, remLabel, surfaceLabel) {
+  if (!toteCtx || !toteTexture) return;
+  const now = performance.now();
+  if (now - lastToteUpdateMs < 250) return;
+  lastToteUpdateMs = now;
+
+  toteCtx.fillStyle = "#040814";
+  toteCtx.fillRect(0, 0, 512, 256);
+  toteCtx.strokeStyle = "#f5c451";
+  toteCtx.lineWidth = 8;
+  toteCtx.strokeRect(8, 8, 496, 240);
+
+  toteCtx.fillStyle = "#f5c451";
+  toteCtx.font = "bold 28px sans-serif";
+  toteCtx.textAlign = "center";
+  toteCtx.fillText("TJK DERBİ ARENA • CANLI SKORBORD", 256, 52);
+
+  toteCtx.fillStyle = "#38bdf8";
+  toteCtx.font = "bold 44px monospace";
+  toteCtx.fillText(clockLabel + "   |   " + remLabel, 256, 122);
+
+  toteCtx.fillStyle = "#22c55e";
+  toteCtx.font = "bold 36px sans-serif";
+  toteCtx.fillText(leaderLabel, 256, 184);
+
+  toteCtx.fillStyle = "#cbd5e1";
+  toteCtx.font = "24px sans-serif";
+  toteCtx.fillText(surfaceLabel, 256, 224);
+
+  toteTexture.needsUpdate = true;
+}
+
+// ==================== OVAL TRACK GEOMETRY ====================
+function trackPose(s, n, L, R) {
+  const P = 2 * L + 2 * Math.PI * R;
+  let sw = ((s % P) + P) % P;
+  const A = Math.PI * R;
+  const rr = R + n;
+  if (sw < L) return { x: -L * 0.5 + sw, z: -rr, yaw: 0 };
+  if (sw < L + A) {
+    const p = -Math.PI * 0.5 + (sw - L) / R;
+    return { x: L * 0.5 + rr * Math.cos(p), z: rr * Math.sin(p), yaw: p + Math.PI * 0.5 };
+  }
+  if (sw < 2 * L + A) return { x: L * 0.5 - (sw - L - A), z: rr, yaw: Math.PI };
+  const p = Math.PI * 0.5 + (sw - 2 * L - A) / R;
+  return { x: -L * 0.5 + rr * Math.cos(p), z: rr * Math.sin(p), yaw: p + Math.PI * 0.5 };
+}
+
+function buildTrackEnvironment(L, R, W, finishS, raceDist, surface, cond, lighting, requestedStalls) {
+  while (trackGroup.children.length > 0) trackGroup.remove(trackGroup.children[0]);
+  gateDoors = [];
+
+  const P = 2 * L + 2 * Math.PI * R;
+  const samples = 240;
+
+  // 1) Infield & Outer Apron Striped Lawn Ground
+  const groundGeo = new THREE.PlaneGeometry(L + R * 2 + 380, R * 2 + 380);
+  const groundMat = new THREE.MeshStandardMaterial({
+    map: makeInfieldTurfTexture(),
+    roughness: 0.90,
+    metalness: 0.0
+  });
+  const ground = new THREE.Mesh(groundGeo, groundMat);
+  ground.rotation.x = -Math.PI * 0.5;
+  ground.position.y = -0.05;
+  ground.receiveShadow = true;
+  trackGroup.add(ground);
+
+  // Infield Decorative Lake
+  const pond = new THREE.Mesh(
+    new THREE.CircleGeometry(38, 32),
+    new THREE.MeshStandardMaterial({ color: 0x0e4d7a, roughness: 0.14, metalness: 0.35 })
+  );
+  pond.rotation.x = -Math.PI * 0.5;
+  pond.scale.set(2.1, 1.0, 1.0);
+  pond.position.set(-40, 0.0, 0);
+  trackGroup.add(pond);
+
+  // 2) Oval Track Ribbon Mesh
+  const positions = [];
+  const uvs = [];
+  const indices = [];
+  for (let i = 0; i <= samples; i++) {
+    const s = (i / samples) * P;
+    const pIn = trackPose(s, 0, L, R);
+    const pOut = trackPose(s, W, L, R);
+    positions.push(pIn.x, 0.02, pIn.z, pOut.x, 0.02, pOut.z);
+    uvs.push(i / 3, 0, i / 3, 1);
+    if (i < samples) {
+      const a = i * 2, b = a + 1, c = a + 2, d = a + 3;
+      indices.push(a, b, c, b, d, c);
+    }
+  }
+  const trackGeo = new THREE.BufferGeometry();
+  trackGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  trackGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  trackGeo.setIndex(indices);
+  trackGeo.computeVertexNormals();
+
+  const isWet = cond === "NEMLI" || cond === "AGIR";
+  const trackMat = new THREE.MeshStandardMaterial({
+    map: makeSurfaceTexture(surface, cond),
+    roughness: isWet ? 0.30 : 0.84,
+    metalness: isWet ? 0.12 : 0.02
+  });
+  const trackMesh = new THREE.Mesh(trackGeo, trackMat);
+  trackMesh.receiveShadow = true;
+  trackGroup.add(trackMesh);
+
+  // 3) Inner & Outer White PVC Safety Rails + Refined Hedge & Flower Border
+  const railPostsCount = samples * 2;
+  const postGeo = new THREE.CylinderGeometry(0.048, 0.052, 0.96, 6);
+  const railMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.42 });
+  const postsMesh = new THREE.InstancedMesh(postGeo, railMat, railPostsCount);
+  postsMesh.castShadow = true;
+
+  const shrubGeo = new THREE.DodecahedronGeometry(0.38, 1);
+  const shrubMat = new THREE.MeshStandardMaterial({ color: 0x1a5c2d, roughness: 0.88 });
+  const shrubCount = samples;
+  const shrubsMesh = new THREE.InstancedMesh(shrubGeo, shrubMat, shrubCount);
+
+  const flowerGeo = new THREE.DodecahedronGeometry(0.20, 0);
+  const flowerMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78 });
+  const flowerCount = Math.floor(samples * 0.75);
+  const flowerMesh = new THREE.InstancedMesh(flowerGeo, flowerMat, flowerCount);
+  const flowerCols = [0xf59e0b, 0xef4444, 0xfbbf24, 0xf43f5e, 0xfde047];
+
+  const innerRailPts = [];
+  const innerLowerRailPts = [];
+  const outerRailPts = [];
+  const hedgeBorderPts = [];
+  let pIdx = 0;
+  let shIdx = 0;
+  let flIdx = 0;
+  for (let i = 0; i < samples; i++) {
+    const s = (i / samples) * P;
+    const pIn = trackPose(s, -0.25, L, R);
+    const pOut = trackPose(s, W + 0.25, L, R);
+    innerRailPts.push(new THREE.Vector3(pIn.x, 0.92, pIn.z));
+    innerLowerRailPts.push(new THREE.Vector3(pIn.x, 0.50, pIn.z));
+    outerRailPts.push(new THREE.Vector3(pOut.x, 0.94, pOut.z));
+
+    const pHedge = trackPose(s, -1.65, L, R);
+    hedgeBorderPts.push(new THREE.Vector3(pHedge.x, 0.28, pHedge.z));
+
+    dummyObj.position.set(pIn.x, 0.48, pIn.z);
+    dummyObj.rotation.set(0, 0, 0);
+    dummyObj.scale.setScalar(1);
+    dummyObj.updateMatrix();
+    postsMesh.setMatrixAt(pIdx++, dummyObj.matrix);
+
+    dummyObj.position.set(pOut.x, 0.48, pOut.z);
+    dummyObj.updateMatrix();
+    postsMesh.setMatrixAt(pIdx++, dummyObj.matrix);
+
+    if (shIdx < shrubCount) {
+      const pSh = trackPose(s, -2.55, L, R);
+      dummyObj.position.set(pSh.x, 0.30, pSh.z);
+      dummyObj.scale.set(1.4, 0.68, 1.4);
+      dummyObj.updateMatrix();
+      shrubsMesh.setMatrixAt(shIdx++, dummyObj.matrix);
+    }
+    if (i % 4 !== 0 && flIdx < flowerCount) {
+      const pFl = trackPose(s, -1.30 + (i % 2) * 0.24, L, R);
+      dummyObj.position.set(pFl.x, 0.36, pFl.z);
+      dummyObj.scale.set(1.0, 0.75, 1.0);
+      dummyObj.updateMatrix();
+      flowerMesh.setMatrixAt(flIdx, dummyObj.matrix);
+      flowerMesh.setColorAt(flIdx, tmpCol.setHex(flowerCols[flIdx % flowerCols.length]));
+      flIdx++;
+    }
+  }
+  trackGroup.add(postsMesh, shrubsMesh, flowerMesh);
+
+  const hedgeTubeMat = new THREE.MeshStandardMaterial({ color: 0x134a27, roughness: 0.92 });
+  const innerCurve = new THREE.CatmullRomCurve3(innerRailPts, true);
+  const innerLowCurve = new THREE.CatmullRomCurve3(innerLowerRailPts, true);
+  const outerCurve = new THREE.CatmullRomCurve3(outerRailPts, true);
+  const hedgeCurve = new THREE.CatmullRomCurve3(hedgeBorderPts, true);
+  trackGroup.add(new THREE.Mesh(new THREE.TubeGeometry(innerCurve, samples, 0.055, 6, true), railMat));
+  trackGroup.add(new THREE.Mesh(new THREE.TubeGeometry(innerLowCurve, samples, 0.040, 6, true), railMat));
+  trackGroup.add(new THREE.Mesh(new THREE.TubeGeometry(outerCurve, samples, 0.058, 6, true), railMat));
+  trackGroup.add(new THREE.Mesh(new THREE.TubeGeometry(hedgeCurve, samples, 0.34, 6, true), hedgeTubeMat));
+
+  // Trackside Hippodrome Perimeter Sponsor Boards along straightaways
+  const sponsorTex = makeBannerTexture("TJK DERBİ ARENA  •  SAFKKAN ŞAMPİYONASI", "#0a162c", "#f5c451");
+  const sponsorMat = new THREE.MeshStandardMaterial({ map: sponsorTex, roughness: 0.55 });
+  for (let bs = 45; bs < L - 35; bs += 54) {
+    [bs, L + Math.PI * R + bs].forEach(posS => {
+      const bp = trackPose(posS, W + 2.2, L, R);
+      const board = new THREE.Mesh(new THREE.BoxGeometry(10.5, 1.15, 0.16), sponsorMat);
+      board.position.set(bp.x, 0.62, bp.z);
+      board.rotation.y = -bp.yaw;
+      trackGroup.add(board);
+    });
+  }
+
+  // Natural Multi-Tiered Perimeter Treeline (Cypress Spires + Multi-Cluster Broadleaf Oaks — zero lollipop balls!)
+  const treeCount = currentQuality === "LOW" ? 54 : 108;
+  const cypressCount = Math.floor(treeCount * 0.45);
+  const oakCount = treeCount - cypressCount;
+
+  const trunkGeo = new THREE.CylinderGeometry(0.24, 0.38, 4.4, 6);
+  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x3f2817, roughness: 0.94 });
+  const oakTrunkMesh = new THREE.InstancedMesh(trunkGeo, trunkMat, oakCount);
+  const oakFoliageMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88 });
+  const oakClusterA = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(2.6, 1), oakFoliageMat, oakCount);
+  const oakClusterB = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(2.1, 1), oakFoliageMat, oakCount);
+  const oakClusterC = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1.75, 1), oakFoliageMat, oakCount);
+
+  const cypressTrunkMesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.16, 0.26, 3.0, 5), trunkMat, cypressCount);
+  const cypressBodyMesh = new THREE.InstancedMesh(
+    new THREE.ConeGeometry(1.85, 8.2, 8),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.90 }),
+    cypressCount
+  );
+  const cypressMidMesh = new THREE.InstancedMesh(
+    new THREE.ConeGeometry(1.35, 5.4, 8),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.90 }),
+    cypressCount
+  );
+
+  const oakPalette = [0x1b4d27, 0x225a2f, 0x296835, 0x164221];
+  const cypressPalette = [0x143d23, 0x1a4b2b, 0x133520];
+  let oIdx = 0, cIdx = 0;
+  for (let i = 0; i < treeCount; i++) {
+    const ts = ((i + 0.35) / treeCount) * P;
+    const lat = W + 24 + ((i * 11) % 24);
+    const tp = trackPose(ts, lat, L, R);
+    const sc = 0.86 + ((i * 13) % 7) * 0.13;
+    if (i % 5 === 1 || i % 5 === 3) {
+      if (cIdx < cypressCount) {
+        dummyObj.position.set(tp.x, 1.5 * sc, tp.z);
+        dummyObj.rotation.set(0, i * 0.9, 0);
+        dummyObj.scale.set(sc, sc, sc);
+        dummyObj.updateMatrix();
+        cypressTrunkMesh.setMatrixAt(cIdx, dummyObj.matrix);
+
+        dummyObj.position.set(tp.x, 5.4 * sc, tp.z);
+        dummyObj.scale.set(sc, sc * 1.15, sc);
+        dummyObj.updateMatrix();
+        cypressBodyMesh.setMatrixAt(cIdx, dummyObj.matrix);
+        cypressBodyMesh.setColorAt(cIdx, tmpCol.setHex(cypressPalette[cIdx % cypressPalette.length]));
+
+        dummyObj.position.set(tp.x + 0.35 * sc, 7.6 * sc, tp.z - 0.25 * sc);
+        dummyObj.scale.set(sc * 0.9, sc, sc * 0.9);
+        dummyObj.updateMatrix();
+        cypressMidMesh.setMatrixAt(cIdx, dummyObj.matrix);
+        cypressMidMesh.setColorAt(cIdx, tmpCol.setHex(cypressPalette[(cIdx + 1) % cypressPalette.length]));
+        cIdx++;
+      }
+    } else if (oIdx < oakCount) {
+      dummyObj.position.set(tp.x, 2.1 * sc, tp.z);
+      dummyObj.rotation.set(0, i * 0.7, 0);
+      dummyObj.scale.set(sc, sc, sc);
+      dummyObj.updateMatrix();
+      oakTrunkMesh.setMatrixAt(oIdx, dummyObj.matrix);
+
+      // Asymmetric organic multi-lobe canopy crown
+      dummyObj.position.set(tp.x, 4.9 * sc, tp.z);
+      dummyObj.rotation.set(0.08, i * 1.1, 0.05);
+      dummyObj.scale.set(sc * 1.32, sc * 0.82, sc * 1.18);
+      dummyObj.updateMatrix();
+      oakClusterA.setMatrixAt(oIdx, dummyObj.matrix);
+      oakClusterA.setColorAt(oIdx, tmpCol.setHex(oakPalette[oIdx % oakPalette.length]));
+
+      dummyObj.position.set(tp.x + Math.cos(i) * 1.55 * sc, 5.6 * sc, tp.z + Math.sin(i) * 1.45 * sc);
+      dummyObj.rotation.set(-0.08, i * 1.7, 0.1);
+      dummyObj.scale.set(sc * 1.12, sc * 0.78, sc * 1.05);
+      dummyObj.updateMatrix();
+      oakClusterB.setMatrixAt(oIdx, dummyObj.matrix);
+      oakClusterB.setColorAt(oIdx, tmpCol.setHex(oakPalette[(oIdx + 1) % oakPalette.length]));
+
+      dummyObj.position.set(tp.x - Math.cos(i) * 1.2 * sc, 6.25 * sc, tp.z - Math.sin(i) * 1.2 * sc);
+      dummyObj.scale.set(sc * 0.96, sc * 0.76, sc * 0.92);
+      dummyObj.updateMatrix();
+      oakClusterC.setMatrixAt(oIdx, dummyObj.matrix);
+      oakClusterC.setColorAt(oIdx, tmpCol.setHex(oakPalette[(oIdx + 2) % oakPalette.length]));
+      oIdx++;
+    }
+  }
+  oakTrunkMesh.count = oIdx; oakClusterA.count = oIdx; oakClusterB.count = oIdx; oakClusterC.count = oIdx;
+  cypressTrunkMesh.count = cIdx; cypressBodyMesh.count = cIdx; cypressMidMesh.count = cIdx;
+  trackGroup.add(oakTrunkMesh, oakClusterA, oakClusterB, oakClusterC, cypressTrunkMesh, cypressBodyMesh, cypressMidMesh);
+
+  // Distant Rolling Horizon Ridge Silhouette Ring
+  const ridgeSegs = 72;
+  const ridgeGeo = new THREE.CylinderGeometry(R + 240, R + 255, 28, ridgeSegs, 1, true);
+  const rPos = ridgeGeo.getAttribute('position');
+  for (let i = 0; i < rPos.count; i++) {
+    const py = rPos.getY(i);
+    if (py > 0) {
+      const ang = Math.atan2(rPos.getZ(i), rPos.getX(i));
+      const hill = 9.0 + Math.sin(ang * 5.0) * 6.5 + Math.cos(ang * 11.0) * 3.8;
+      rPos.setY(i, hill);
+    } else {
+      rPos.setY(i, -4);
+    }
+  }
+  ridgeGeo.computeVertexNormals();
+  const ridgeCol = lighting === "DAY" ? 0x2c4b3c : (lighting === "SUNSET" ? 0x2b1e2e : 0x0b182c);
+  const ridgeMesh = new THREE.Mesh(
+    ridgeGeo,
+    new THREE.MeshBasicMaterial({ color: ridgeCol, side: THREE.BackSide })
+  );
+  ridgeMesh.scale.set(1.75, 1.0, 1.05);
+  trackGroup.add(ridgeMesh);
+
+  // 4) Mechanical Multi-Stall Starting Gate & Finish Arch
+  const startS = ((finishS - raceDist) % P + P) % P;
+  const stallCount = Math.max(6, Math.min(14, requestedStalls || 12));
+  buildStartingGateStalls(startS, W, L, R, stallCount);
+  addFinishArch(finishS, W, L, R);
+
+  // 5) Distance Boards (1200m, 800m, 400m, 200m, 100m)
+  [1200, 800, 400, 200, 100].forEach(d => {
+    if (d < raceDist) {
+      const ds = ((finishS - d) % P + P) % P;
+      const p = trackPose(ds, -1.6, L, R);
+      const board = new THREE.Mesh(
+        new THREE.BoxGeometry(2.4, 1.2, 0.15),
+        new THREE.MeshBasicMaterial({ map: makeDistanceSignTexture(`${d}m`) })
+      );
+      board.position.set(p.x, 2.2, p.z);
+      board.rotation.y = -p.yaw + Math.PI * 0.5;
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 2.2, 6), railMat);
+      pole.position.set(p.x, 1.1, p.z);
+      trackGroup.add(board, pole);
+    }
+  });
+
+  // 6) Infield Live LED Skorbord (Toteboard) Tower
+  if (!toteCanvas) {
+    toteCanvas = document.createElement('canvas');
+    toteCanvas.width = 512; toteCanvas.height = 256;
+    toteCtx = toteCanvas.getContext('2d');
+    toteTexture = new THREE.CanvasTexture(toteCanvas);
+    toteTexture.colorSpace = THREE.SRGBColorSpace;
+  }
+  updateToteboardTexture("HAZIRLIK", "00:00.0", `${raceDist}m`, `${surface} • ${cond}`);
+
+  const totePos = trackPose(finishS - 75, -18, L, R);
+  const toteGroup = new THREE.Group();
+  const totePillar1 = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.55, 7, 8), new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.6 }));
+  totePillar1.position.set(-6, 3.5, 0);
+  const totePillar2 = totePillar1.clone(); totePillar2.position.x = 6;
+  const toteBody = new THREE.Mesh(new THREE.BoxGeometry(17, 8.6, 0.9), new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.5 }));
+  toteBody.position.set(0, 9.8, 0);
+  const toteScreen = new THREE.Mesh(
+    new THREE.PlaneGeometry(16, 8),
+    new THREE.MeshBasicMaterial({ map: toteTexture, side: THREE.DoubleSide })
+  );
+  toteScreen.position.set(0, 9.8, 0.52);
+  toteGroup.add(totePillar1, totePillar2, toteBody, toteScreen);
+  toteGroup.position.set(totePos.x, 0, totePos.z);
+  toteGroup.rotation.y = -totePos.yaw;
+  trackGroup.add(toteGroup);
+
+  // 7) Multi-tier Grandstand + Illuminated VIP Windows + Instanced Crowd
+  const standBasePos = trackPose(finishS - 90, W + 16, L, R);
+  const standMat = new THREE.MeshStandardMaterial({ color: 0x1e2f52, roughness: 0.6, metalness: 0.25 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.4, metalness: 0.5 });
+  const standGroup = new THREE.Group();
+  const standLen = 195;
+  for (let tier = 0; tier < 4; tier++) {
+    const step = new THREE.Mesh(new THREE.BoxGeometry(standLen, 2.2, 4.5), standMat);
+    step.position.set(0, 1.1 + tier * 2.2, tier * 3.8);
+    step.castShadow = true; step.receiveShadow = true;
+    standGroup.add(step);
+  }
+  const vipGlass = new THREE.Mesh(
+    new THREE.BoxGeometry(standLen - 12, 2.6, 0.4),
+    new THREE.MeshBasicMaterial({ color: lighting === "NIGHT" ? 0x38bdf8 : 0x93c5fd, transparent: true, opacity: 0.42 })
+  );
+  vipGlass.position.set(0, 11.4, 14.5);
+  standGroup.add(vipGlass);
+
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(standLen + 8, 0.8, 18), roofMat);
+  roof.position.set(0, 14.5, 7);
+  standGroup.add(roof);
+  const trim = new THREE.Mesh(
+    new THREE.BoxGeometry(standLen + 8, 0.40, 0.5),
+    new THREE.MeshBasicMaterial({ color: 0xf5c451 })
+  );
+  trim.position.set(0, 14.1, -2.0);
+  standGroup.add(trim);
+
+  const crowdCount = currentQuality === "LOW" ? 120 : (currentQuality === "MEDIUM" ? 300 : 600);
+  const specGeo = new THREE.BoxGeometry(0.45, 0.9, 0.35);
+  const specMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+  const crowdMesh = new THREE.InstancedMesh(specGeo, specMat, crowdCount);
+  const crowdCols = [0xef4444, 0x3b82f6, 0xf5c451, 0xf8fafc, 0x22c55e, 0x38bdf8, 0xa855f7];
+  for (let i = 0; i < crowdCount; i++) {
+    const tier = i % 4;
+    const xOff = (Math.random() - 0.5) * (standLen - 6);
+    dummyObj.position.set(xOff, 2.6 + tier * 2.2, tier * 3.8 - 0.8 + (Math.random() - 0.5) * 1.6);
+    dummyObj.rotation.set(0, 0, 0);
+    dummyObj.scale.setScalar(0.85 + Math.random() * 0.3);
+    dummyObj.updateMatrix();
+    crowdMesh.setMatrixAt(i, dummyObj.matrix);
+    crowdMesh.setColorAt(i, tmpCol.setHex(crowdCols[i % crowdCols.length]));
+  }
+  standGroup.add(crowdMesh);
+  standGroup.position.set(standBasePos.x, 0, standBasePos.z);
+  standGroup.rotation.y = -standBasePos.yaw;
+  trackGroup.add(standGroup);
+
+  // 8) Full-Oval 360-degree Stadium Floodlight Towers
+  for (let ts = 0; ts < P; ts += 150) {
+    const tp = trackPose(ts, W + 22, L, R);
+    const pole = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.26, 0.45, 22, 8),
+      new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.6, roughness: 0.35 })
+    );
+    pole.position.set(tp.x, 11, tp.z);
+    trackGroup.add(pole);
+
+    const lampHead = new THREE.Mesh(
+      new THREE.BoxGeometry(4.4, 1.5, 0.65),
+      new THREE.MeshBasicMaterial({ color: lighting === "NIGHT" ? 0xf0f9ff : 0xe2e8f0 })
+    );
+    lampHead.position.set(tp.x, 22, tp.z);
+    lampHead.lookAt(tp.x * 0.7, 0, tp.z * 0.7);
+    trackGroup.add(lampHead);
+
+    if (lighting === "NIGHT") {
+      const cone = new THREE.Mesh(
+        new THREE.ConeGeometry(16, 26, 12, 1, true),
+        new THREE.MeshBasicMaterial({
+          color: 0xe0f2fe, transparent: true, opacity: 0.09,
+          side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending
+        })
+      );
+      cone.position.set(tp.x * 0.85, 11, tp.z * 0.85);
+      cone.lookAt(tp.x * 0.5, 0, tp.z * 0.5);
+      cone.rotateX(Math.PI * 0.5);
+      trackGroup.add(cone);
+    }
+  }
+}
+
+function buildStartingGateStalls(s, W, L, R, stallCount) {
+  // Exact track-to-gate alignment:
+  // Horse in gate k (1..stallCount) spawns at lateralN = 0.6 + (k - 1) * 1.15.
+  // Because gate group is centered at lateralN = W * 0.5 with rotation.y = -pIn.yaw,
+  // lateralN maps cleanly to local Z via: zLocal = W * 0.5 - lateralN!
+  const pIn = trackPose(s, 0, L, R);
+  const pOut = trackPose(s, W, L, R);
+  const cx = (pIn.x + pOut.x) * 0.5;
+  const cz = (pIn.z + pOut.z) * 0.5;
+  const g = new THREE.Group();
+
+  const steelMat = new THREE.MeshStandardMaterial({ color: 0xdbe4ee, metalness: 0.72, roughness: 0.28 });
+  const darkSteelMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.65, roughness: 0.42 });
+  const padMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.78, metalness: 0.08 });
+  const goldMat = new THREE.MeshStandardMaterial({ color: 0xf5c451, metalness: 0.45, roughness: 0.32 });
+  const rubberMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85 });
+
+  const nFirstEdge = 0.6 - 0.575;
+  const nLastEdge = 0.6 + (stallCount - 1) * 1.15 + 0.575;
+  const zInnerEdge = W * 0.5 - nFirstEdge;
+  const zOuterEdge = W * 0.5 - nLastEdge;
+  const spanZ = Math.max(8, zInnerEdge - zOuterEdge);
+  const spanCenterZ = (zInnerEdge + zOuterEdge) * 0.5;
+
+  // Overhead space-truss bridge + hydraulic actuator rail + illuminated TJK banner
+  const topHeader = new THREE.Mesh(
+    new THREE.BoxGeometry(0.75, 0.92, spanZ + 1.4),
+    new THREE.MeshBasicMaterial({ map: makeBannerTexture("TJK START KAPISI", "#091224", "#f5c451") })
+  );
+  topHeader.position.set(1.38, 3.74, spanCenterZ);
+  g.add(topHeader);
+
+  const rearTrussBeam = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.24, spanZ + 1.4), steelMat);
+  rearTrussBeam.position.set(-1.38, 3.45, spanCenterZ);
+  g.add(rearTrussBeam);
+
+  // Starting signal beacon orbs mounted cleanly above the banner
+  startBeaconMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+  [spanCenterZ - spanZ * 0.28, spanCenterZ + spanZ * 0.28].forEach(bz => {
+    const housing = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.48, 0.45), darkSteelMat);
+    housing.position.set(1.42, 4.42, bz);
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.20, 10, 8), startBeaconMat);
+    bulb.position.set(1.62, 4.42, bz);
+    g.add(housing, bulb);
+  });
+
+  // Heavy outer outrigger bogies + pneumatic tractor tires straddling stalls 1..stallCount cleanly
+  [zOuterEdge - 0.52, zInnerEdge + 0.52].forEach((zo, sideIdx) => {
+    const frontPost = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 4.0, 8), steelMat);
+    frontPost.position.set(1.38, 2.0, zo);
+    const rearPost = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 3.55, 8), steelMat);
+    rearPost.position.set(-1.38, 1.78, zo);
+    const sideTie = new THREE.Mesh(new THREE.BoxGeometry(2.96, 0.20, 0.18), steelMat);
+    sideTie.position.set(0.0, 3.45, zo);
+    const axle = new THREE.Mesh(new THREE.BoxGeometry(2.90, 0.18, 0.22), darkSteelMat);
+    axle.position.set(0.0, 0.42, zo);
+    g.add(frontPost, rearPost, sideTie, axle);
+
+    [-1.25, 1.25].forEach(wx => {
+      const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.44, 0.44, 0.24, 14), rubberMat);
+      wheel.rotation.x = Math.PI * 0.5;
+      wheel.position.set(wx, 0.44, zo + (sideIdx === 0 ? -0.18 : 0.18));
+      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.20, 0.26, 8), goldMat);
+      hub.rotation.x = Math.PI * 0.5;
+      hub.position.copy(wheel.position);
+      g.add(wheel, hub);
+    });
+  });
+
+  // Padded stall dividers, numbered box plates (1..N), rear locking gates, and outward-swinging split front doors
+  for (let i = 0; i <= stallCount; i++) {
+    const zDiv = W * 0.5 - (nFirstEdge + i * 1.15);
+    // Steel frame rail + thick navy padded shoulder panel spanning full horse length (-1.42 .. +1.56)
+    const divFrame = new THREE.Mesh(new THREE.BoxGeometry(2.98, 1.98, 0.08), steelMat);
+    divFrame.position.set(0.07, 1.16, zDiv);
+    const divPad = new THREE.Mesh(new THREE.BoxGeometry(2.58, 1.18, 0.13), padMat);
+    divPad.position.set(0.05, 1.18, zDiv);
+    const archTie = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.45, 6), steelMat);
+    archTie.position.set(1.38, 2.85, zDiv);
+    g.add(divFrame, divPad, archTie);
+
+    if (i < stallCount) {
+      const midZ = W * 0.5 - (0.6 + i * 1.15);
+      // Illuminated stall box number plate (1 = inner rail -> N = outer track)
+      const plate = new THREE.Mesh(
+        new THREE.BoxGeometry(0.14, 0.54, 0.54),
+        new THREE.MeshBasicMaterial({ map: makeNumberTexture(String(i + 1)) })
+      );
+      plate.position.set(1.52, 2.95, midZ);
+      g.add(plate);
+
+      // Rear locking bar cleanly behind the horse croup/tail
+      const rearGate = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.72, 0.96), darkSteelMat);
+      rearGate.position.set(-1.44, 1.14, midZ);
+      g.add(rearGate);
+
+      // Dual split spring-mesh front gate leaves at x = +1.56 (hinged to swing FORWARD +X & OUTWARD!)
+      const innerPostPivot = new THREE.Group();
+      innerPostPivot.position.set(1.56, 1.18, midZ + 0.515);
+      const innerFrame = new THREE.Mesh(new THREE.BoxGeometry(0.05, 1.46, 0.50), steelMat);
+      innerFrame.position.set(0, 0, -0.25);
+      const innerBar = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.14, 0.50), goldMat);
+      innerBar.position.set(0, 0.25, -0.25);
+      innerPostPivot.add(innerFrame, innerBar);
+      innerPostPivot.userData.dir = -1; // Negative Y rotation swings -Z leaf forward (+X)!
+      g.add(innerPostPivot);
+      gateDoors.push(innerPostPivot);
+
+      const outerPostPivot = new THREE.Group();
+      outerPostPivot.position.set(1.56, 1.18, midZ - 0.515);
+      const outerFrame = new THREE.Mesh(new THREE.BoxGeometry(0.05, 1.46, 0.50), steelMat);
+      outerFrame.position.set(0, 0, 0.25);
+      const outerBar = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.14, 0.50), goldMat);
+      outerBar.position.set(0, 0.25, 0.25);
+      outerPostPivot.add(outerFrame, outerBar);
+      outerPostPivot.userData.dir = 1; // Positive Y rotation swings +Z leaf forward (+X)!
+      g.add(outerPostPivot);
+      gateDoors.push(outerPostPivot);
+    }
+  }
+
+  g.position.set(cx, 0, cz);
+  g.rotation.y = -pIn.yaw;
+  trackGroup.add(g);
+}
+
+function addFinishArch(s, W, L, R) {
+  const pIn = trackPose(s, -0.5, L, R);
+  const pOut = trackPose(s, W + 0.5, L, R);
+  const cx = (pIn.x + pOut.x) * 0.5;
+  const cz = (pIn.z + pOut.z) * 0.5;
+  const span = Math.hypot(pOut.x - pIn.x, pOut.z - pIn.z);
+  const g = new THREE.Group();
+
+  const pillarMat = new THREE.MeshStandardMaterial({ color: 0xf5c451, metalness: 0.6, roughness: 0.25 });
+  const pL = new THREE.Mesh(new THREE.BoxGeometry(0.55, 5.8, 0.55), pillarMat);
+  pL.position.set(0, 2.9, -span * 0.5);
+  const pR = new THREE.Mesh(new THREE.BoxGeometry(0.55, 5.8, 0.55), pillarMat);
+  pR.position.set(0, 2.9, span * 0.5);
+  const bar = new THREE.Mesh(
+    new THREE.BoxGeometry(0.75, 1.05, span + 1.2),
+    new THREE.MeshBasicMaterial({ map: makeBannerTexture("FİNİŞ • TJK DERBİ ARENA", "#0f172a", "#f5c451") })
+  );
+  bar.position.set(0, 5.6, 0);
+  g.add(pL, pR, bar);
+
+  // Official White Finish Wire Post & Red Mirror Disc (Ayna Direği)
+  const mirrorPole = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 3.6, 8), new THREE.MeshStandardMaterial({ color: 0xf8fafc }));
+  mirrorPole.position.set(0, 1.8, -span * 0.5 - 0.65);
+  const mirrorDisc = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.52, 0.10, 16), new THREE.MeshBasicMaterial({ color: 0xef4444 }));
+  mirrorDisc.rotation.z = Math.PI * 0.5;
+  mirrorDisc.position.set(0, 3.3, -span * 0.5 - 0.65);
+  g.add(mirrorPole, mirrorDisc);
+
+  // Checkered Finish Wire Strip across the track
+  const checkCanvas = document.createElement('canvas');
+  checkCanvas.width = 64; checkCanvas.height = 512;
+  const cg = checkCanvas.getContext('2d');
+  for (let y = 0; y < 512; y += 32) {
+    for (let x = 0; x < 64; x += 32) {
+      cg.fillStyle = ((x / 32 + y / 32) % 2 === 0) ? "#ffffff" : "#0f172a";
+      cg.fillRect(x, y, 32, 32);
+    }
+  }
+  const checkTex = new THREE.CanvasTexture(checkCanvas);
+  checkTex.colorSpace = THREE.SRGBColorSpace;
+  const strip = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.15, span),
+    new THREE.MeshBasicMaterial({ map: checkTex })
+  );
+  strip.rotation.x = -Math.PI * 0.5;
+  strip.position.y = 0.04;
+  g.add(strip);
+
+  g.position.set(cx, 0, cz);
+  g.rotation.y = -pIn.yaw;
+  trackGroup.add(g);
+}
+
+// ==================== PARAMETRIC LOFTED THOROUGHBRED & JOCKEY BUILDER ====================
+const coatTexCache = new Map();
+let cachedCoatBumpTex = null;
+function makeCoatBumpTexture() {
+  if (cachedCoatBumpTex) return cachedCoatBumpTex;
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 512;
+  const g = c.getContext('2d');
+  g.fillStyle = "#808080";
+  g.fillRect(0, 0, 512, 512);
+
+  // Anatomical heightmap for croup, gaskin crease, ribcage, and shoulder slope relief
+  [68, 188].forEach(fx => {
+    const qGrad = g.createRadialGradient(fx, 108, 6, fx, 108, 70);
+    qGrad.addColorStop(0, "rgba(235,235,235,0.55)");
+    qGrad.addColorStop(0.6, "rgba(180,180,180,0.3)");
+    qGrad.addColorStop(1, "rgba(128,128,128,0)");
+    g.fillStyle = qGrad;
+    g.fillRect(fx - 76, 34, 152, 152);
+
+    const gCrease = g.createLinearGradient(fx - 26, 130, fx + 26, 175);
+    gCrease.addColorStop(0, "rgba(128,128,128,0)");
+    gCrease.addColorStop(0.5, "rgba(38,38,38,0.55)");
+    gCrease.addColorStop(1, "rgba(128,128,128,0)");
+    g.fillStyle = gCrease;
+    g.fillRect(fx - 34, 118, 68, 68);
+
+    const sGrad = g.createRadialGradient(fx, 405, 6, fx, 405, 62);
+    sGrad.addColorStop(0, "rgba(230,230,230,0.5)");
+    sGrad.addColorStop(1, "rgba(128,128,128,0)");
+    g.fillStyle = sGrad;
+    g.fillRect(fx - 68, 338, 136, 136);
+  });
+
+  // Subtle rib relief ridges
+  g.globalAlpha = 0.22;
+  for (let r = 0; r < 6; r++) {
+    const ry = 212 + r * 22;
+    g.fillStyle = "#5a5a5a";
+    g.beginPath(); g.ellipse(82, ry, 42, 3.4, 0.16, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.ellipse(174, ry, 42, 3.4, -0.16, 0, Math.PI * 2); g.fill();
+  }
+  g.globalAlpha = 1.0;
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  cachedCoatBumpTex = tex;
+  return tex;
+}
+
+function makeCoatTexture(coatHex, isArabian) {
+  const key = `v6_${coatHex}_${isArabian ? 1 : 0}`;
+  if (coatTexCache.has(key)) return coatTexCache.get(key);
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 512;
+  const g = c.getContext('2d');
+  const col = new THREE.Color(coatHex);
+  const baseCss = '#' + col.getHexString();
+  const deepCol = col.clone().multiplyScalar(0.42);
+  const deepCss = '#' + deepCol.getHexString();
+  const darkCss = '#' + col.clone().multiplyScalar(0.64).getHexString();
+  const satinCss = '#' + col.clone().lerp(new THREE.Color(0xfff1d6), 0.24).getHexString();
+  const hiCss = '#' + col.clone().lerp(new THREE.Color(0xffffff), 0.36).getHexString();
+
+  g.fillStyle = baseCss;
+  g.fillRect(0, 0, 512, 512);
+
+  const uGrad = g.createLinearGradient(0, 0, 512, 0);
+  uGrad.addColorStop(0.00, baseCss);
+  uGrad.addColorStop(0.11, satinCss);
+  uGrad.addColorStop(0.20, hiCss);
+  uGrad.addColorStop(0.25, deepCss);
+  uGrad.addColorStop(0.30, hiCss);
+  uGrad.addColorStop(0.39, satinCss);
+  uGrad.addColorStop(0.50, baseCss);
+  uGrad.addColorStop(0.66, darkCss);
+  uGrad.addColorStop(0.75, deepCss);
+  uGrad.addColorStop(0.84, darkCss);
+  uGrad.addColorStop(1.00, baseCss);
+  g.globalAlpha = 0.68;
+  g.fillStyle = uGrad;
+  g.fillRect(0, 0, 512, 512);
+
+  g.globalAlpha = 0.36;
+  [68, 188].forEach(fx => {
+    const qGrad = g.createRadialGradient(fx, 108, 4, fx, 108, 72);
+    qGrad.addColorStop(0, hiCss);
+    qGrad.addColorStop(0.55, satinCss);
+    qGrad.addColorStop(1, "rgba(0,0,0,0)");
+    g.fillStyle = qGrad;
+    g.fillRect(fx - 76, 34, 152, 152);
+
+    const gCrease = g.createLinearGradient(fx - 26, 130, fx + 26, 175);
+    gCrease.addColorStop(0, "rgba(0,0,0,0)");
+    gCrease.addColorStop(0.5, deepCss);
+    gCrease.addColorStop(1, "rgba(0,0,0,0)");
+    g.fillStyle = gCrease;
+    g.fillRect(fx - 34, 118, 68, 68);
+
+    const sGrad = g.createRadialGradient(fx, 405, 4, fx, 405, 64);
+    sGrad.addColorStop(0, hiCss);
+    sGrad.addColorStop(0.5, satinCss);
+    sGrad.addColorStop(1, "rgba(0,0,0,0)");
+    g.fillStyle = sGrad;
+    g.fillRect(fx - 68, 338, 136, 136);
+  });
+
+  g.globalAlpha = 0.13;
+  for (let r = 0; r < 6; r++) {
+    const ry = 212 + r * 22;
+    g.fillStyle = deepCss;
+    g.beginPath();
+    g.ellipse(82, ry, 42, 3.2, 0.16, 0, Math.PI * 2);
+    g.fill();
+    g.beginPath();
+    g.ellipse(174, ry, 42, 3.2, -0.16, 0, Math.PI * 2);
+    g.fill();
+  }
+
+  const isGrey = (coatHex === 0xe2e8f0 || coatHex === 0xd1d5db || coatHex === 0xcbd5e1);
+  g.globalAlpha = isGrey ? 0.24 : 0.09;
+  for (let i = 0; i < 900; i++) {
+    g.fillStyle = (i % 3 === 0) ? hiCss : darkCss;
+    g.beginPath();
+    g.ellipse(Math.random() * 512, Math.random() * 512, 4 + Math.random() * 8, 1.8 + Math.random() * 2.5, 0, 0, Math.PI * 2);
+    g.fill();
+  }
+  g.globalAlpha = 1.0;
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = maxAniso;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  coatTexCache.set(key, tex);
+  return tex;
+}
+
+// Builds a smooth watertight UV-mapped surface across cross-section stations.
+function buildLoftedHull(stations, radialSegs = 24, capStart = true, capEnd = true) {
+  const positions = [];
+  const uvs = [];
+  const indices = [];
+  const ringStride = radialSegs + 1;
+
+  for (let i = 0; i < stations.length; i++) {
+    const st = stations[i];
+    const [cx, cy, cz] = st.pos;
+    const t = new THREE.Vector3(st.tangent[0], st.tangent[1], st.tangent[2]).normalize();
+    let left = new THREE.Vector3(1, 0, 0);
+    if (Math.abs(t.dot(left)) > 0.94) left = new THREE.Vector3(0, 0, 1);
+    const upOrtho = new THREE.Vector3().crossVectors(t, left).normalize();
+    left = new THREE.Vector3().crossVectors(upOrtho, t).normalize();
+
+    const ryTop = st.ryTop ?? st.ry ?? 0.1;
+    const ryBot = st.ryBot ?? st.ry ?? 0.1;
+    const vCoord = i / Math.max(1, stations.length - 1);
+
+    for (let j = 0; j <= radialSegs; j++) {
+      const a = (j / radialSegs) * Math.PI * 2;
+      const cosA = Math.cos(a);
+      const sinA = Math.sin(a);
+      const rxUse = st.rx * (st.sidePinch ? (1 - st.sidePinch * Math.max(0, -sinA)) : 1.0);
+      const ryUse = sinA >= 0 ? ryTop : ryBot;
+      const cleftDepth = (st.cleft && sinA > 0.35) ? -st.cleft * Math.pow(Math.max(0, 1 - Math.abs(cosA) * 3.2), 2) : 0;
+
+      const ox = left.x * (cosA * rxUse) + upOrtho.x * (sinA * ryUse + cleftDepth);
+      const oy = left.y * (cosA * rxUse) + upOrtho.y * (sinA * ryUse + cleftDepth);
+      const oz = left.z * (cosA * rxUse) + upOrtho.z * (sinA * ryUse + cleftDepth);
+
+      positions.push(cx + ox, cy + oy, cz + oz);
+      uvs.push(j / radialSegs, vCoord);
+    }
+  }
+
+  for (let i = 0; i < stations.length - 1; i++) {
+    for (let j = 0; j < radialSegs; j++) {
+      const v00 = i * ringStride + j;
+      const v01 = i * ringStride + j + 1;
+      const v10 = (i + 1) * ringStride + j;
+      const v11 = (i + 1) * ringStride + j + 1;
+      indices.push(v00, v01, v10);
+      indices.push(v01, v11, v10);
+    }
+  }
+
+  if (capStart) {
+    const st0 = stations[0];
+    const centerIdx = positions.length / 3;
+    positions.push(st0.pos[0], st0.pos[1], st0.pos[2]);
+    uvs.push(0.5, 0);
+    for (let j = 0; j < radialSegs; j++) indices.push(centerIdx, j + 1, j);
+  }
+  if (capEnd) {
+    const lastI = stations.length - 1;
+    const stN = stations[lastI];
+    const centerIdx = positions.length / 3;
+    positions.push(stN.pos[0], stN.pos[1], stN.pos[2]);
+    uvs.push(0.5, 1);
+    const base = lastI * ringStride;
+    for (let j = 0; j < radialSegs; j++) indices.push(centerIdx, base + j, base + j + 1);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+// Smooth periodic cubic-cosine keyframe sampler for natural biomechanical gait curves
+function sampleCyclicCurve(phase, keys) {
+  const p = ((phase % 1) + 1) % 1;
+  const n = keys.length;
+  for (let i = 0; i < n; i++) {
+    const a = keys[i];
+    const b = keys[(i + 1) % n];
+    const endT = b.t <= a.t ? b.t + 1.0 : b.t;
+    const pTest = p < a.t ? p + 1.0 : p;
+    if (pTest >= a.t && pTest <= endT) {
+      const span = Math.max(0.0001, endT - a.t);
+      const u = (pTest - a.t) / span;
+      const s = 0.5 - 0.5 * Math.cos(u * Math.PI);
+      return a.v + (b.v - a.v) * s;
+    }
+  }
+  return keys[0].v;
+}
+
+let cachedHorseGeos = null;
+function getHorseAnatomicalGeos() {
+  if (cachedHorseGeos) return cachedHorseGeos;
+
+  // 1) Seamless 14-station High-Resolution Racing Thoroughbred Torso
+  // Broad muscular hindquarters/stifle -> tucked athletic loin/flank -> deep heart-girth ribcage -> prominent withers -> sloping shoulder -> sculpted brisket
+  const torsoGeo = buildLoftedHull([
+    { pos: [0, 1.38, -1.08], tangent: [0, -0.14, 1], rx: 0.06, ryTop: 0.06, ryBot: 0.09 },
+    { pos: [0, 1.41, -0.96], tangent: [0,  0.03, 1], rx: 0.25, ryTop: 0.18, ryBot: 0.25, cleft: 0.036 },
+    { pos: [0, 1.39, -0.78], tangent: [0,  0.02, 1], rx: 0.36, ryTop: 0.24, ryBot: 0.40, cleft: 0.038 },
+    { pos: [0, 1.36, -0.58], tangent: [0, -0.04, 1], rx: 0.35, ryTop: 0.22, ryBot: 0.37, cleft: 0.025 },
+    { pos: [0, 1.33, -0.38], tangent: [0, -0.05, 1], rx: 0.29, ryTop: 0.19, ryBot: 0.26, sidePinch: 0.18 },
+    { pos: [0, 1.30, -0.16], tangent: [0, -0.02, 1], rx: 0.28, ryTop: 0.19, ryBot: 0.29, sidePinch: 0.14 },
+    { pos: [0, 1.29,  0.06], tangent: [0,  0.02, 1], rx: 0.32, ryTop: 0.23, ryBot: 0.39 },
+    { pos: [0, 1.31,  0.28], tangent: [0,  0.07, 1], rx: 0.34, ryTop: 0.31, ryBot: 0.45 },
+    { pos: [0, 1.35,  0.48], tangent: [0,  0.10, 1], rx: 0.33, ryTop: 0.39, ryBot: 0.43 },
+    { pos: [0, 1.36,  0.64], tangent: [0,  0.03, 1], rx: 0.29, ryTop: 0.30, ryBot: 0.37 },
+    { pos: [0, 1.31,  0.78], tangent: [0, -0.15, 1], rx: 0.21, ryTop: 0.19, ryBot: 0.24 },
+    { pos: [0, 1.25,  0.88], tangent: [0, -0.25, 1], rx: 0.11, ryTop: 0.10, ryBot: 0.12 }
+  ], 30, true, true);
+
+  // 2) Deeply Rooted Crested Thoroughbred Neck (withers crest -> sleek throatlatch -> poll)
+  const neckGeo = buildLoftedHull([
+    { pos: [0, -0.14, -0.16], tangent: [0, 0.70, 0.71], rx: 0.25, ryTop: 0.34, ryBot: 0.29 },
+    { pos: [0,  0.04,  0.02], tangent: [0, 0.74, 0.67], rx: 0.21, ryTop: 0.29, ryBot: 0.23 },
+    { pos: [0,  0.22,  0.18], tangent: [0, 0.77, 0.64], rx: 0.165, ryTop: 0.24, ryBot: 0.17 },
+    { pos: [0,  0.40,  0.34], tangent: [0, 0.78, 0.63], rx: 0.130, ryTop: 0.18, ryBot: 0.13 },
+    { pos: [0,  0.55,  0.46], tangent: [0, 0.65, 0.76], rx: 0.108, ryTop: 0.138, ryBot: 0.105 },
+    { pos: [0,  0.66,  0.54], tangent: [0, 0.30, 0.95], rx: 0.098, ryTop: 0.108, ryBot: 0.095 }
+  ], 24, true, true);
+
+  // Flowing Sculpted Mane Crest Ribbon + Wind-swept Lock Blade
+  const maneCrestGeo = buildLoftedHull([
+    { pos: [0.02, -0.02, -0.05], tangent: [0, 0.72, 0.69], rx: 0.036, ryTop: 0.10, ryBot: 0.04 },
+    { pos: [0.03,  0.18,  0.12], tangent: [0, 0.76, 0.65], rx: 0.032, ryTop: 0.13, ryBot: 0.04 },
+    { pos: [0.03,  0.39,  0.30], tangent: [0, 0.77, 0.64], rx: 0.028, ryTop: 0.12, ryBot: 0.04 },
+    { pos: [0.02,  0.58,  0.45], tangent: [0, 0.62, 0.78], rx: 0.024, ryTop: 0.09, ryBot: 0.03 },
+    { pos: [0.01,  0.68,  0.53], tangent: [0, 0.30, 0.95], rx: 0.014, ryTop: 0.05, ryBot: 0.02 }
+  ], 10, true, true);
+
+  const maneLockGeo = buildLoftedHull([
+    { pos: [0, 0.00, 0.00], tangent: [0.55, -0.45, -0.70], rx: 0.016, ryTop: 0.036, ryBot: 0.036 },
+    { pos: [0.06, -0.05, -0.06], tangent: [0.50, -0.40, -0.76], rx: 0.012, ryTop: 0.030, ryBot: 0.030 },
+    { pos: [0.11, -0.10, -0.15], tangent: [0.35, -0.25, -0.90], rx: 0.005, ryTop: 0.014, ryBot: 0.014 }
+  ], 8, true, true);
+
+  // 3) Refined Arabian/Thoroughbred Head (Chiseled Poll -> Muscular Cheek Jowl -> Concave Nasal Dish -> Sculpted Muzzle Lip)
+  const headGeo = buildLoftedHull([
+    { pos: [0,  0.05, -0.05], tangent: [0, -0.45, 0.89], rx: 0.086, ryTop: 0.095, ryBot: 0.082 },
+    { pos: [0,  0.02,  0.05], tangent: [0, -0.48, 0.88], rx: 0.112, ryTop: 0.100, ryBot: 0.168 },
+    { pos: [0, -0.03,  0.15], tangent: [0, -0.52, 0.85], rx: 0.078, ryTop: 0.072, ryBot: 0.112 },
+    { pos: [0, -0.09,  0.27], tangent: [0, -0.54, 0.84], rx: 0.052, ryTop: 0.048, ryBot: 0.065 },
+    { pos: [0, -0.14,  0.37], tangent: [0, -0.55, 0.83], rx: 0.055, ryTop: 0.052, ryBot: 0.056 },
+    { pos: [0, -0.18,  0.44], tangent: [0, -0.55, 0.83], rx: 0.044, ryTop: 0.042, ryBot: 0.042 },
+    { pos: [0, -0.20,  0.47], tangent: [0, -0.55, 0.83], rx: 0.022, ryTop: 0.022, ryBot: 0.022 }
+  ], 22, true, true);
+
+  // 4) Sculpted Forearm & Gaskin/Thigh with Muscular Bell + Knee/Hock Taper
+  const foreUpperGeo = buildLoftedHull([
+    { pos: [0,  0.15, 0.02], tangent: [0, -1, 0], rx: 0.142, ryTop: 0.205, ryBot: 0.205 },
+    { pos: [0, -0.04, 0.01], tangent: [0, -1, 0], rx: 0.122, ryTop: 0.168, ryBot: 0.168 },
+    { pos: [0, -0.28, 0.00], tangent: [0, -1, 0], rx: 0.080, ryTop: 0.104, ryBot: 0.104 },
+    { pos: [0, -0.54, 0.00], tangent: [0, -1, 0], rx: 0.056, ryTop: 0.064, ryBot: 0.064 }
+  ], 16, true, true);
+
+  const hindUpperGeo = buildLoftedHull([
+    { pos: [0,  0.17,  0.00], tangent: [0, -1, 0], rx: 0.184, ryTop: 0.262, ryBot: 0.262 },
+    { pos: [0, -0.04,  0.04], tangent: [0, -1, 0], rx: 0.146, ryTop: 0.194, ryBot: 0.194 },
+    { pos: [0, -0.32, -0.01], tangent: [0, -1, 0], rx: 0.092, ryTop: 0.126, ryBot: 0.126 },
+    { pos: [0, -0.56, -0.04], tangent: [0, -1, 0], rx: 0.060, ryTop: 0.080, ryBot: 0.080 }
+  ], 16, true, true);
+
+  const cannonGeo = buildLoftedHull([
+    { pos: [0,  0.02, 0.00], tangent: [0, -1, 0], rx: 0.054, ryTop: 0.062, ryBot: 0.062 },
+    { pos: [0, -0.22, 0.00], tangent: [0, -1, 0], rx: 0.034, ryTop: 0.042, ryBot: 0.042 },
+    { pos: [0, -0.44, 0.00], tangent: [0, -1, 0], rx: 0.044, ryTop: 0.048, ryBot: 0.048 }
+  ], 14, true, true);
+
+  // 5) Athletic Streamlined Racing Jockey Geometries (aerodynamic tuck, zero bulky thighs)
+  const jockeySeatGeo = buildLoftedHull([
+    { pos: [0, -0.04, -0.11], tangent: [0, 0.25, 0.97], rx: 0.116, ryTop: 0.068, ryBot: 0.060 },
+    { pos: [0,  0.01, -0.02], tangent: [0, 0.30, 0.95], rx: 0.146, ryTop: 0.092, ryBot: 0.076, cleft: 0.016 },
+    { pos: [0,  0.05,  0.08], tangent: [0, 0.35, 0.94], rx: 0.132, ryTop: 0.086, ryBot: 0.072 }
+  ], 18, true, true);
+
+  const jockeyTorsoGeo = buildLoftedHull([
+    { pos: [0, -0.03, -0.01], tangent: [0, 1, 0.04], rx: 0.134, ryTop: 0.096, ryBot: 0.096 },
+    { pos: [0,  0.14,  0.02], tangent: [0, 1, 0.09], rx: 0.152, ryTop: 0.114, ryBot: 0.108 },
+    { pos: [0,  0.30,  0.05], tangent: [0, 1, 0.06], rx: 0.202, ryTop: 0.128, ryBot: 0.118 },
+    { pos: [0,  0.42,  0.05], tangent: [0, 1, 0.00], rx: 0.184, ryTop: 0.116, ryBot: 0.108 },
+    { pos: [0,  0.49,  0.04], tangent: [0, 1, -0.04], rx: 0.106, ryTop: 0.084, ryBot: 0.084 }
+  ], 18, true, true);
+
+  function buildJockeyThighGeo(side) {
+    return buildLoftedHull([
+      { pos: [side * 0.07,  0.01, -0.01], tangent: [side * 0.38, -0.24, 0.89], rx: 0.072, ryTop: 0.076, ryBot: 0.072 },
+      { pos: [side * 0.18, -0.05,  0.12], tangent: [side * 0.32, -0.30, 0.90], rx: 0.066, ryTop: 0.070, ryBot: 0.068 },
+      { pos: [side * 0.25, -0.12,  0.23], tangent: [side * 0.15, -0.58, 0.80], rx: 0.054, ryTop: 0.058, ryBot: 0.056 },
+      { pos: [side * 0.26, -0.17,  0.25], tangent: [side * 0.05, -0.92, -0.38], rx: 0.048, ryTop: 0.050, ryBot: 0.050 }
+    ], 14, true, true);
+  }
+  const jockeyThighGeoL = buildJockeyThighGeo(-1);
+  const jockeyThighGeoR = buildJockeyThighGeo(1);
+
+  function buildJockeyBootGeo(side) {
+    return buildLoftedHull([
+      { pos: [side * 0.260, -0.155, 0.240], tangent: [side * 0.04, -0.93, -0.36], rx: 0.048, ryTop: 0.050, ryBot: 0.050 },
+      { pos: [side * 0.275, -0.245, 0.198], tangent: [side * 0.04, -0.94, -0.34], rx: 0.044, ryTop: 0.046, ryBot: 0.046 },
+      { pos: [side * 0.288, -0.335, 0.158], tangent: [side * 0.02, -0.95, -0.28], rx: 0.036, ryTop: 0.039, ryBot: 0.039 },
+      { pos: [side * 0.296, -0.390, 0.150], tangent: [0, -0.50, 0.86], rx: 0.035, ryTop: 0.036, ryBot: 0.035 }
+    ], 12, true, true);
+  }
+  const jockeyBootGeoL = buildJockeyBootGeo(-1);
+  const jockeyBootGeoR = buildJockeyBootGeo(1);
+
+  const jockeyUpperSleeveGeo = buildLoftedHull([
+    { pos: [0,  0.02, 0], tangent: [0, -1, 0], rx: 0.064, ryTop: 0.068, ryBot: 0.068 },
+    { pos: [0, -0.10, 0], tangent: [0, -1, 0], rx: 0.060, ryTop: 0.062, ryBot: 0.062 },
+    { pos: [0, -0.23, 0], tangent: [0, -1, 0], rx: 0.047, ryTop: 0.048, ryBot: 0.048 }
+  ], 12, true, true);
+
+  const jockeyForeSleeveGeo = buildLoftedHull([
+    { pos: [0,  0.01, 0], tangent: [0, -1, 0], rx: 0.048, ryTop: 0.050, ryBot: 0.050 },
+    { pos: [0, -0.10, 0], tangent: [0, -1, 0], rx: 0.044, ryTop: 0.046, ryBot: 0.046 },
+    { pos: [0, -0.21, 0], tangent: [0, -1, 0], rx: 0.032, ryTop: 0.034, ryBot: 0.034 }
+  ], 10, true, true);
+
+  // 6) Multi-Segment Tapered Tail Plume & Sculpted Cupped Ear
+  const tailStrandGeo = buildLoftedHull([
+    { pos: [0,  0.00,  0.00], tangent: [0, -0.55, -0.83], rx: 0.068, ryTop: 0.068, ryBot: 0.068 },
+    { pos: [0, -0.18, -0.28], tangent: [0, -0.45, -0.89], rx: 0.082, ryTop: 0.084, ryBot: 0.084 },
+    { pos: [0, -0.38, -0.64], tangent: [0, -0.35, -0.93], rx: 0.052, ryTop: 0.058, ryBot: 0.058 },
+    { pos: [0, -0.52, -0.96], tangent: [0, -0.20, -0.98], rx: 0.014, ryTop: 0.018, ryBot: 0.018 }
+  ], 12, true, true);
+
+  const earGeo = buildLoftedHull([
+    { pos: [0, 0.00, 0.00], tangent: [0, 1, 0.25], rx: 0.030, ryTop: 0.022, ryBot: 0.014 },
+    { pos: [0, 0.075, 0.015], tangent: [0, 1, 0.22], rx: 0.024, ryTop: 0.018, ryBot: 0.010 },
+    { pos: [0, 0.145, 0.028], tangent: [0, 1, 0.20], rx: 0.006, ryTop: 0.005, ryBot: 0.005 }
+  ], 10, true, true);
+
+  cachedHorseGeos = {
+    torsoGeo, neckGeo, maneCrestGeo, maneLockGeo, headGeo, foreUpperGeo, hindUpperGeo, cannonGeo,
+    jockeySeatGeo, jockeyTorsoGeo, jockeyThighGeoL, jockeyThighGeoR,
+    jockeyBootGeoL, jockeyBootGeoR, jockeyUpperSleeveGeo, jockeyForeSleeveGeo,
+    tailStrandGeo, earGeo
+  };
+  return cachedHorseGeos;
+}
+
+function createHorseVisual(hData) {
+  const geos = getHorseAnatomicalGeos();
+  const root = new THREE.Group();
+  const bodyGroup = new THREE.Group();
+  const isArabian = hData.breed === "ARAP";
+  bodyGroup.scale.set(isArabian ? 0.96 : 1.01, isArabian ? 0.98 : 1.02, isArabian ? 0.96 : 1.05);
+  root.add(bodyGroup);
+
+  const coatHex = hData.coatHex || 0x7c3a1d;
+  const isGreyCoat = (coatHex === 0xe2e8f0 || coatHex === 0xd1d5db || coatHex === 0xcbd5e1);
+  const coatTex = makeCoatTexture(coatHex, isArabian);
+  const coatBumpTex = makeCoatBumpTexture();
+  const coatMat = new THREE.MeshPhysicalMaterial({
+    color: 0xffffff,
+    map: coatTex,
+    bumpMap: coatBumpTex,
+    bumpScale: 0.024,
+    roughness: 0.36,
+    metalness: 0.04,
+    clearcoat: 0.38,
+    clearcoatRoughness: 0.28
+  });
+  const darkCoatMat = new THREE.MeshPhysicalMaterial({
+    color: isGreyCoat ? 0xb4bcc8 : 0x6b7280,
+    map: coatTex,
+    bumpMap: coatBumpTex,
+    bumpScale: 0.018,
+    roughness: 0.42,
+    metalness: 0.03,
+    clearcoat: 0.30,
+    clearcoatRoughness: 0.32
+  });
+  const cannonPointMat = new THREE.MeshPhysicalMaterial({
+    color: isGreyCoat ? 0xb4bcc8 : 0x261a14,
+    roughness: 0.44,
+    clearcoat: 0.25
+  });
+  const muzzleMat = new THREE.MeshStandardMaterial({ color: 0x181314, roughness: 0.46 });
+  const maneColor = isGreyCoat ? 0xdbeafe : 0x111217;
+  const maneMat = new THREE.MeshStandardMaterial({ color: maneColor, roughness: 0.65 });
+  const hoofMat = new THREE.MeshStandardMaterial({ color: 0x0b0e16, roughness: 0.20, metalness: 0.14 });
+  const leatherMat = new THREE.MeshStandardMaterial({ color: 0x3f200e, roughness: 0.32, metalness: 0.15 });
+  const darkLeatherMat = new THREE.MeshStandardMaterial({ color: 0x221006, roughness: 0.38 });
+  const metalMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.90, roughness: 0.16 });
+  const brassMat = new THREE.MeshStandardMaterial({ color: 0xf5c451, metalness: 0.86, roughness: 0.22 });
+  const whiteMat = new THREE.MeshStandardMaterial({ color: 0xe9edf2, roughness: 0.54 });
+  const eyeMat = new THREE.MeshPhysicalMaterial({ color: 0x05070b, roughness: 0.04, clearcoat: 1.0 });
+  const sweatMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, transparent: true, opacity: 0.0, roughness: 0.20 });
+
+  // 1) Seamless Sculpted Thoroughbred Torso + Leather Breastplate + Sweat Foam
+  const torso = new THREE.Mesh(geos.torsoGeo, coatMat);
+  torso.castShadow = true;
+  torso.receiveShadow = true;
+  bodyGroup.add(torso);
+
+  const breastplate = new THREE.Mesh(new THREE.TorusGeometry(0.285, 0.015, 6, 18, Math.PI * 1.15), leatherMat);
+  breastplate.position.set(0, 1.38, 0.66);
+  breastplate.rotation.set(0.95, 0, Math.PI * 0.92);
+  const chestRing = new THREE.Mesh(new THREE.TorusGeometry(0.026, 0.006, 5, 10), brassMat);
+  chestRing.position.set(0, 1.24, 0.87);
+  const martingale = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.72, 6), leatherMat);
+  martingale.position.set(0, 1.10, 0.48);
+  martingale.rotation.x = 1.22;
+  bodyGroup.add(breastplate, chestRing, martingale);
+
+  const chestFoam = new THREE.Mesh(new THREE.TorusGeometry(0.295, 0.025, 6, 14, Math.PI * 1.1), sweatMat);
+  chestFoam.position.set(0, 1.37, 0.69);
+  chestFoam.rotation.set(0.95, 0, Math.PI * 0.95);
+  bodyGroup.add(chestFoam);
+
+  // 2) Deeply Rooted Arched Neck + Sculpted Mane Crest + Layered Flowing Mane Locks + Forelock + Head
+  const neckGroup = new THREE.Group();
+  neckGroup.position.set(0, 1.38, 0.54);
+
+  const neckMesh = new THREE.Mesh(geos.neckGeo, coatMat);
+  neckMesh.castShadow = true;
+  neckGroup.add(neckMesh);
+
+  const maneCrest = new THREE.Mesh(geos.maneCrestGeo, maneMat);
+  maneCrest.castShadow = true;
+  neckGroup.add(maneCrest);
+
+  const maneSegs = [];
+  for (let m = 0; m < 10; m++) {
+    const tFrac = m / 9;
+    const maneSeg = new THREE.Mesh(geos.maneLockGeo, maneMat);
+    maneSeg.position.set(0.032, 0.02 + tFrac * 0.62, -0.03 + tFrac * 0.52);
+    const sLen = 0.82 + Math.sin(tFrac * Math.PI) * 0.36;
+    maneSeg.scale.set(1.0, 1.0, sLen);
+    maneSeg.rotation.set(-0.14, 0, 0.08);
+    neckGroup.add(maneSeg);
+    maneSegs.push(maneSeg);
+  }
+
+  const headPivot = new THREE.Group();
+  headPivot.position.set(0, 0.66, 0.54);
+
+  const headMesh = new THREE.Mesh(geos.headGeo, coatMat);
+  headMesh.castShadow = true;
+  headPivot.add(headMesh);
+
+  const muzzleVelvet = new THREE.Mesh(new THREE.SphereGeometry(0.052, 12, 10), muzzleMat);
+  muzzleVelvet.scale.set(0.96, 0.92, 1.25);
+  muzzleVelvet.position.set(0, -0.17, 0.43);
+  headPivot.add(muzzleVelvet);
+
+  // Sculpted flared nostrils & expressive glossy eyes with brow ridge
+  [-1, 1].forEach(side => {
+    const nostril = new THREE.Mesh(new THREE.TorusGeometry(0.017, 0.006, 6, 10), muzzleMat);
+    nostril.position.set(side * 0.034, -0.16, 0.44);
+    nostril.rotation.y = side * 0.85;
+    headPivot.add(nostril);
+
+    const eyeRim = new THREE.Mesh(new THREE.SphereGeometry(0.026, 8, 6), darkCoatMat);
+    eyeRim.scale.set(0.75, 0.95, 1.15);
+    eyeRim.position.set(side * 0.084, 0.022, 0.098);
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.021, 10, 8), eyeMat);
+    eye.position.set(side * 0.091, 0.020, 0.104);
+    headPivot.add(eyeRim, eye);
+  });
+
+  // Contoured curved nasal blaze (replacing boxy stripe!)
+  if (hData.no % 2 === 1) {
+    const blaze = new THREE.Mesh(new THREE.CapsuleGeometry(0.014, 0.23, 5, 8), whiteMat);
+    blaze.scale.set(1.15, 1.0, 0.45);
+    blaze.position.set(0, -0.025, 0.235);
+    blaze.rotation.x = 1.04;
+    headPivot.add(blaze);
+  }
+
+  // Flowing forelock between ears
+  const forelock = new THREE.Mesh(geos.maneLockGeo, maneMat);
+  forelock.scale.set(0.72, 0.82, 0.78);
+  forelock.position.set(0, 0.075, 0.01);
+  forelock.rotation.set(0.55, Math.PI * 0.5, 0);
+  headPivot.add(forelock);
+
+  // Detailed Racing Bridle (browband, cheekpieces, throatlatch, cavesson noseband, brass buckles)
+  const browband = new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.010, 6, 14), leatherMat);
+  browband.position.set(0, 0.035, 0.105);
+  browband.rotation.x = 0.48;
+  const noseband = new THREE.Mesh(new THREE.TorusGeometry(0.066, 0.009, 6, 14), leatherMat);
+  noseband.position.set(0, -0.10, 0.30);
+  noseband.rotation.x = 0.54;
+  const throatlatch = new THREE.Mesh(new THREE.TorusGeometry(0.105, 0.008, 5, 14), leatherMat);
+  throatlatch.position.set(0, -0.03, 0.03);
+  throatlatch.rotation.x = 0.85;
+  headPivot.add(browband, noseband, throatlatch);
+
+  const bitAnchors = [-0.064, 0.064].map(bx => {
+    const cheekStrap = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.28, 6), leatherMat);
+    cheekStrap.position.set(bx * 1.15, -0.055, 0.22);
+    cheekStrap.rotation.x = 1.05;
+    headPivot.add(cheekStrap);
+
+    const bitRing = new THREE.Mesh(new THREE.TorusGeometry(0.020, 0.005, 5, 10), metalMat);
+    bitRing.position.set(bx, -0.15, 0.37);
+    bitRing.rotation.y = Math.PI * 0.5;
+    headPivot.add(bitRing);
+    return bitRing;
+  });
+
+  if (hData.hasBlinkers) {
+    [-0.102, 0.102].forEach(bx => {
+      const cup = new THREE.Mesh(new THREE.SphereGeometry(0.052, 10, 8), whiteMat);
+      cup.scale.set(0.42, 0.95, 1.15);
+      cup.position.set(bx, 0.022, 0.105);
+      headPivot.add(cup);
+    });
+  }
+  if (hData.hasBlinkers || hData.no % 2 === 0) {
+    const shadowRoll = new THREE.Mesh(new THREE.CapsuleGeometry(0.026, 0.078, 5, 8), whiteMat);
+    shadowRoll.rotation.z = Math.PI * 0.5;
+    shadowRoll.position.set(0, -0.085, 0.305);
+    headPivot.add(shadowRoll);
+  }
+
+  const earL = new THREE.Mesh(geos.earGeo, coatMat);
+  earL.position.set(-0.054, 0.08, -0.01);
+  earL.rotation.set(0.24, 0, 0.16);
+  const earR = earL.clone();
+  earR.position.x = 0.054;
+  earR.rotation.z = -0.16;
+  headPivot.add(earL, earR);
+
+  neckGroup.add(headPivot);
+  bodyGroup.add(neckGroup);
+
+  // 3) Volumetric 3-Plume Flowing Horsehair Tail
+  const tailGroup = new THREE.Group();
+  tailGroup.position.set(0, isArabian ? 1.46 : 1.40, -1.00);
+
+  const tailMain = new THREE.Mesh(geos.tailStrandGeo, maneMat);
+  tailMain.castShadow = true;
+  const tailLeft = new THREE.Mesh(geos.tailStrandGeo, maneMat);
+  tailLeft.scale.set(0.75, 0.88, 0.95);
+  tailLeft.position.set(0.032, -0.04, -0.04);
+  tailLeft.rotation.y = -0.09;
+  const tailRight = new THREE.Mesh(geos.tailStrandGeo, maneMat);
+  tailRight.scale.set(0.75, 0.88, 0.95);
+  tailRight.position.set(-0.032, -0.04, -0.04);
+  tailRight.rotation.y = 0.09;
+  tailGroup.add(tailMain, tailLeft, tailRight);
+  bodyGroup.add(tailGroup);
+
+  // 4) Sculpted Anatomical Articulated Legs + Sloped Hooves + Gleaming Horseshoes
+  const hasBandages = !!hData.hasBandages;
+  function makeAnatomicalLeg(x, yStart, z, isHind, hasSock) {
+    const legCoat = x < 0 ? darkCoatMat : coatMat;
+    const hip = new THREE.Group();
+    hip.position.set(x, yStart, z);
+
+    const upper = new THREE.Mesh(isHind ? geos.hindUpperGeo : geos.foreUpperGeo, legCoat);
+    upper.castShadow = true;
+    hip.add(upper);
+
+    const knee = new THREE.Group();
+    knee.position.set(0, isHind ? -0.56 : -0.54, isHind ? -0.04 : 0);
+    const kneeJointCap = new THREE.Mesh(new THREE.SphereGeometry(isHind ? 0.062 : 0.056, 10, 8), legCoat);
+    knee.add(kneeJointCap);
+
+    const cannonMat = hasBandages ? whiteMat : (hasSock ? whiteMat : cannonPointMat);
+    const cannon = new THREE.Mesh(geos.cannonGeo, cannonMat);
+    cannon.castShadow = true;
+    knee.add(cannon);
+
+    const fetlock = new THREE.Group();
+    fetlock.position.y = -0.44;
+    const fetlockJoint = new THREE.Mesh(new THREE.SphereGeometry(0.043, 10, 8), hasSock ? whiteMat : cannonPointMat);
+    const pastern = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.034, 0.15, 10), hasSock ? whiteMat : cannonPointMat);
+    pastern.position.set(0, -0.07, 0.025);
+    pastern.rotation.x = 0.25;
+    const coronet = new THREE.Mesh(new THREE.TorusGeometry(0.042, 0.008, 6, 12), hasSock ? whiteMat : cannonPointMat);
+    coronet.position.set(0, -0.115, 0.045);
+    coronet.rotation.x = Math.PI * 0.5 + 0.12;
+    const hoof = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.068, 0.088, 12), hoofMat);
+    hoof.position.set(0, -0.148, 0.054);
+    hoof.rotation.x = 0.10;
+    const shoe = new THREE.Mesh(new THREE.TorusGeometry(0.056, 0.007, 5, 12, Math.PI * 1.4), metalMat);
+    shoe.position.set(0, -0.191, 0.058);
+    shoe.rotation.set(Math.PI * 0.5 + 0.10, 0, Math.PI * 0.8);
+    fetlock.add(fetlockJoint, pastern, coronet, hoof, shoe);
+
+    knee.add(fetlock);
+    hip.add(knee);
+    bodyGroup.add(hip);
+    return { hip, knee, fetlock };
+  }
+
+  const sockPattern = hData.no % 3;
+  const procParts = {
+    torso, neckGroup, headPivot, maneSegs, tailGroup, tailLeft, tailRight, chestFoam, earL, earR,
+    fl: makeAnatomicalLeg( 0.175, 1.21,  0.48, false, sockPattern === 1),
+    fr: makeAnatomicalLeg(-0.175, 1.21,  0.48, false, false),
+    hl: makeAnatomicalLeg( 0.185, 1.23, -0.58, true, sockPattern === 2),
+    hr: makeAnatomicalLeg(-0.185, 1.23, -0.58, true, sockPattern === 1)
+  };
+
+  // 5) Flush-Fit Contoured Racing Saddlecloth + Trim + Crisp Flank Number Plates
+  const clothPadGeo = new THREE.CylinderGeometry(0.336, 0.336, 0.56, 24, 1, true, -Math.PI * 0.42, Math.PI * 0.84);
+  clothPadGeo.rotateZ(Math.PI * 0.5);
+  clothPadGeo.rotateY(Math.PI * 0.5);
+  const clothPad = new THREE.Mesh(
+    clothPadGeo,
+    new THREE.MeshStandardMaterial({ color: 0xe6ebf0, roughness: 0.78, side: THREE.DoubleSide })
+  );
+  clothPad.scale.set(0.92, 1.01, 0.96);
+  clothPad.position.set(0, 1.33, 0.04);
+  const clothTrimGeo = new THREE.CylinderGeometry(0.338, 0.338, 0.59, 24, 1, true, -Math.PI * 0.43, Math.PI * 0.86);
+  clothTrimGeo.rotateZ(Math.PI * 0.5);
+  clothTrimGeo.rotateY(Math.PI * 0.5);
+  const clothTrim = new THREE.Mesh(
+    clothTrimGeo,
+    new THREE.MeshStandardMaterial({ color: hData.silkPrimary || "#ef4444", roughness: 0.68, side: THREE.DoubleSide })
+  );
+  clothTrim.scale.set(0.91, 0.99, 0.95);
+  clothTrim.position.set(0, 1.326, 0.04);
+  bodyGroup.add(clothTrim, clothPad);
+
+  const numTex = makeNumberTexture(String(hData.no));
+  const numMat = new THREE.MeshStandardMaterial({ map: numTex, roughness: 0.55 });
+  [-1, 1].forEach(side => {
+    const flankNum = new THREE.Mesh(new THREE.PlaneGeometry(0.25, 0.22), numMat);
+    flankNum.position.set(side * 0.314, 1.38, -0.01);
+    flankNum.rotation.y = side * Math.PI * 0.5;
+    flankNum.rotation.x = side * -0.14;
+    bodyGroup.add(flankNum);
+  });
+
+  // 6) Sculpted English Racing Saddle + Girth + Steel Stirrups
+  const saddleGroup = new THREE.Group();
+  saddleGroup.position.set(0, 1.61, 0.08);
+
+  const seat = new THREE.Mesh(new THREE.CapsuleGeometry(0.125, 0.26, 6, 10), leatherMat);
+  seat.rotation.x = Math.PI * 0.5;
+  seat.scale.set(1.12, 0.40, 1.0);
+  const pommel = new THREE.Mesh(new THREE.TorusGeometry(0.115, 0.028, 6, 10, Math.PI), leatherMat);
+  pommel.position.set(0, 0.02, 0.16);
+  const cantle = new THREE.Mesh(new THREE.TorusGeometry(0.115, 0.024, 6, 10, Math.PI), leatherMat);
+  cantle.position.set(0, 0.04, -0.16);
+  cantle.rotation.x = -0.35;
+  saddleGroup.add(seat, pommel, cantle);
+
+  [-1, 1].forEach(side => {
+    const flap = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.27, 0.25), darkLeatherMat);
+    flap.position.set(side * 0.245, -0.11, 0.04);
+    flap.rotation.z = side * 0.34;
+    flap.rotation.x = 0.18;
+    saddleGroup.add(flap);
+
+    const stirrupLeather = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.32, 0.024), leatherMat);
+    stirrupLeather.position.set(side * 0.275, -0.13, 0.10);
+    stirrupLeather.rotation.z = side * 0.20;
+    const stirrupIron = new THREE.Mesh(new THREE.TorusGeometry(0.046, 0.010, 5, 10), metalMat);
+    stirrupIron.position.set(side * 0.295, -0.30, 0.13);
+    stirrupIron.rotation.y = Math.PI * 0.5;
+    saddleGroup.add(stirrupLeather, stirrupIron);
+  });
+
+  const girth = new THREE.Mesh(new THREE.TorusGeometry(0.335, 0.018, 6, 18), darkLeatherMat);
+  girth.position.set(0, -0.30, 0.10);
+  saddleGroup.add(girth);
+  bodyGroup.add(saddleGroup);
+
+  // 7) Athletic Two-Point Racing Jockey Rig (Streamlined Breeches + Leather Tall Boots + Silk + Helmet/Goggles)
+  const silkTex = makeSilkTexture(hData.silkPrimary || "#ef4444", hData.silkSecondary || "#ffffff", hData.silkPattern || "duz");
+  const silkMat = new THREE.MeshPhysicalMaterial({ map: silkTex, roughness: 0.36, clearcoat: 0.32, clearcoatRoughness: 0.28 });
+  const sleeveMat = new THREE.MeshPhysicalMaterial({ color: hData.silkSleeve || hData.silkSecondary || "#ffffff", roughness: 0.38, clearcoat: 0.24 });
+  const capMat = new THREE.MeshPhysicalMaterial({ color: hData.silkCap || "#ffffff", roughness: 0.22, clearcoat: 0.62 });
+  const breechesMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.68 });
+  const bootMat = new THREE.MeshStandardMaterial({ color: 0x0b1120, roughness: 0.24, metalness: 0.18 });
+  const cuffMat = new THREE.MeshStandardMaterial({ color: 0xa16207, roughness: 0.44 });
+  const vestMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.48 });
+  const skinMat = new THREE.MeshStandardMaterial({ color: 0xd9a882, roughness: 0.60 });
+
+  const jockeyGroup = new THREE.Group();
+  jockeyGroup.position.set(0, 1.71, 0.07);
+
+  const jLegsGroup = new THREE.Group();
+  const seatMesh = new THREE.Mesh(geos.jockeySeatGeo, breechesMat);
+  seatMesh.castShadow = true;
+  const thighL = new THREE.Mesh(geos.jockeyThighGeoL, breechesMat);
+  const thighR = new THREE.Mesh(geos.jockeyThighGeoR, breechesMat);
+  thighL.castShadow = true; thighR.castShadow = true;
+  const bootL = new THREE.Mesh(geos.jockeyBootGeoL, bootMat);
+  const bootR = new THREE.Mesh(geos.jockeyBootGeoR, bootMat);
+  bootL.castShadow = true; bootR.castShadow = true;
+  jLegsGroup.add(seatMesh, thighL, thighR, bootL, bootR);
+
+  [-1, 1].forEach(side => {
+    const bootTop = new THREE.Mesh(new THREE.CylinderGeometry(0.047, 0.044, 0.054, 12), cuffMat);
+    bootTop.position.set(side * 0.262, -0.178, 0.232);
+    bootTop.rotation.x = 0.36;
+    const bootFoot = new THREE.Mesh(new THREE.CapsuleGeometry(0.028, 0.090, 5, 8), bootMat);
+    bootFoot.position.set(side * 0.296, -0.396, 0.192);
+    bootFoot.rotation.x = Math.PI * 0.46;
+    bootFoot.scale.set(1.0, 1.0, 0.85);
+    jLegsGroup.add(bootTop, bootFoot);
+  });
+  jockeyGroup.add(jLegsGroup);
+
+  const jTorsoPivot = new THREE.Group();
+  jTorsoPivot.position.set(0, 0.04, 0.04);
+  jTorsoPivot.rotation.x = 1.18;
+
+  const jChest = new THREE.Mesh(geos.jockeyTorsoGeo, silkMat);
+  jChest.castShadow = true;
+  jTorsoPivot.add(jChest);
+
+  // Protective racing vest waist-band & back spine protector trim (sharp silhouette contrast in rear view)
+  const vestHem = new THREE.Mesh(new THREE.CylinderGeometry(0.156, 0.146, 0.075, 16), vestMat);
+  vestHem.scale.set(1.0, 1.0, 0.72);
+  vestHem.position.set(0, 0.01, -0.005);
+  const collarTrim = new THREE.Mesh(new THREE.TorusGeometry(0.105, 0.018, 6, 14), vestMat);
+  collarTrim.rotation.x = Math.PI * 0.5;
+  collarTrim.position.set(0, 0.47, 0.04);
+  jTorsoPivot.add(vestHem, collarTrim);
+
+  const jHeadPivot = new THREE.Group();
+  jHeadPivot.position.set(0, 0.48, 0.04);
+  jHeadPivot.rotation.x = -0.98;
+
+  const jFace = new THREE.Mesh(new THREE.SphereGeometry(0.098, 10, 8), skinMat);
+  jFace.position.set(0, 0.03, 0.02);
+  const jHelmet = new THREE.Mesh(new THREE.SphereGeometry(0.138, 14, 10), capMat);
+  jHelmet.scale.set(0.96, 1.0, 1.10);
+  jHelmet.position.set(0, 0.075, -0.01);
+  const jVisor = new THREE.Mesh(new THREE.CylinderGeometry(0.128, 0.140, 0.026, 12, 1, false, -Math.PI * 0.42, Math.PI * 0.84), capMat);
+  jVisor.position.set(0, 0.052, 0.092);
+  const goggles = new THREE.Mesh(
+    new THREE.BoxGeometry(0.175, 0.046, 0.062),
+    new THREE.MeshPhysicalMaterial({ color: 0x38bdf8, roughness: 0.06, metalness: 0.88, clearcoat: 1.0 })
+  );
+  goggles.position.set(0, 0.036, 0.115);
+  // Elastic goggle strap & chinstrap visible from rear/side Chase cameras
+  const goggleStrap = new THREE.Mesh(new THREE.TorusGeometry(0.136, 0.012, 6, 16), vestMat);
+  goggleStrap.rotation.x = Math.PI * 0.5;
+  goggleStrap.position.set(0, 0.048, -0.008);
+  const chinStrap = new THREE.Mesh(new THREE.TorusGeometry(0.102, 0.008, 5, 12, Math.PI), vestMat);
+  chinStrap.rotation.set(Math.PI * 0.65, 0, 0);
+  chinStrap.position.set(0, -0.005, 0.02);
+  jHeadPivot.add(jFace, jHelmet, jVisor, goggles, goggleStrap, chinStrap);
+  jTorsoPivot.add(jHeadPivot);
+
+  function makeJockeyArm(side) {
+    const shoulder = new THREE.Group();
+    shoulder.position.set(side * 0.195, 0.37, 0.045);
+    const deltoidCap = new THREE.Mesh(new THREE.SphereGeometry(0.066, 10, 8), sleeveMat);
+    const upper = new THREE.Mesh(geos.jockeyUpperSleeveGeo, sleeveMat);
+    upper.castShadow = true;
+    shoulder.add(deltoidCap, upper);
+
+    const elbow = new THREE.Group();
+    elbow.position.y = -0.22;
+    const fore = new THREE.Mesh(geos.jockeyForeSleeveGeo, sleeveMat);
+    fore.castShadow = true;
+    const glove = new THREE.Mesh(new THREE.SphereGeometry(0.040, 8, 6), bootMat);
+    glove.scale.set(0.95, 1.15, 1.05);
+    glove.position.y = -0.22;
+    const handAnchor = new THREE.Object3D();
+    handAnchor.position.set(0, -0.22, 0.02);
+    elbow.add(fore, glove, handAnchor);
+    shoulder.add(elbow);
+    jTorsoPivot.add(shoulder);
+    return { shoulder, elbow, glove, handAnchor };
+  }
+  const jArmL = makeJockeyArm(-1);
+  const jArmR = makeJockeyArm(1);
+
+  const whipArm = new THREE.Group();
+  whipArm.position.set(0.015, -0.21, 0);
+  const whipGrip = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.14, 6), darkLeatherMat);
+  whipGrip.position.set(0, -0.06, -0.02);
+  whipGrip.rotation.x = 0.25;
+  const whipShaft = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.008, 0.014, 0.54, 6),
+    new THREE.MeshStandardMaterial({ color: 0xf5c451, roughness: 0.26 })
+  );
+  whipShaft.position.set(0, -0.29, -0.09);
+  whipShaft.rotation.x = 0.34;
+  const whipPopper = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.10, 0.014), darkLeatherMat);
+  whipPopper.position.set(0, -0.56, -0.19);
+  whipArm.add(whipGrip, whipShaft, whipPopper);
+  jArmR.elbow.add(whipArm);
+
+  jockeyGroup.add(jTorsoPivot);
+  bodyGroup.add(jockeyGroup);
+
+  // Dynamic leather reins stretched live between gloved hands and bit rings (unit Y cylinder scaled dynamically!)
+  const reins = [-1, 1].map(() => {
+    const rein = new THREE.Mesh(new THREE.CylinderGeometry(0.0065, 0.0065, 1.0, 5), leatherMat);
+    bodyGroup.add(rein);
+    return rein;
+  });
+
+  if (hData.isPlayer) {
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.76, 0.94, 32),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, side: THREE.DoubleSide, transparent: true, opacity: 0.72 })
+    );
+    ring.rotation.x = -Math.PI * 0.5;
+    ring.position.y = 0.04;
+    ring.name = "playerRing";
+    root.add(ring);
+  }
+
+  horsesGroup.add(root);
+  return {
+    root, bodyGroup, jockeyGroup, jLegsGroup, jTorsoPivot, jHeadPivot, jArmL, jArmR, whipArm, reins, bitAnchors,
+    coatMat, darkCoatMat, sweatMat,
+    procParts, lastPhase: 0, lastSteamClock: 0,
+    x: hData.x, z: hData.z, targetX: hData.x, targetZ: hData.z,
+    yaw: hData.yaw, targetYaw: hData.yaw,
+    lean: hData.lean || 0, targetLean: hData.lean || 0,
+    phase: hData.phase || 0, targetPhase: hData.phase || 0,
+    speedMps: hData.speedMps || 0, staminaFrac: hData.staminaFrac || 1, whipTimer: hData.whipTimer || 0,
+    isCooldown: !!hData.isCooldown,
+    isPlayer: !!hData.isPlayer
+  };
+}
+
+// Anatomical Biomechanical 4-Beat Gallop Splines
+// Remember Three.js (-Y limb) rotation.x sign:
+//   hip.rotation.x < 0 => swings FORWARD (+Z)
+//   hip.rotation.x > 0 => pushes BACKWARD (-Z)
+//   fore knee > 0 => tucks cannon BACKWARD (-Z) during protraction
+//   hind hock < 0 => tucks cannon FORWARD (+Z) under belly during protraction
+const FORE_HIP_KEYS = [
+  { t: 0.00, v: -0.66 }, // Strike reach ahead
+  { t: 0.22, v: -0.02 }, // Mid-stance loaded under shoulder
+  { t: 0.45, v:  0.72 }, // Full rear push-off
+  { t: 0.70, v:  0.04 }, // Swinging forward tucked high
+  { t: 0.88, v: -0.80 }  // Extended forward protraction reach
+];
+const FORE_KNEE_KEYS = [
+  { t: 0.00, v:  0.05 }, // Straightened for hoof strike
+  { t: 0.24, v:  0.05 }, // Stance support
+  { t: 0.48, v:  0.46 }, // Breakover lift
+  { t: 0.70, v:  1.28 }, // Tight protraction fold under chest!
+  { t: 0.90, v:  0.20 }  // Unfolding before strike
+];
+const FORE_FET_KEYS = [
+  { t: 0.00, v:  0.14 },
+  { t: 0.22, v:  0.54 }, // Deep weight-bearing fetlock sink!
+  { t: 0.48, v: -0.24 },
+  { t: 0.72, v:  0.34 },
+  { t: 0.90, v: -0.08 }
+];
+
+const HIND_HIP_KEYS = [
+  { t: 0.00, v: -0.58 }, // Hind reaches well under barrel
+  { t: 0.24, v:  0.08 }, // Loaded drive
+  { t: 0.50, v:  0.72 }, // Full rear propulsion extension!
+  { t: 0.74, v:  0.12 }, // Tucking forward
+  { t: 0.90, v: -0.64 }
+];
+const HIND_HOCK_KEYS = [
+  { t: 0.00, v: -0.34 }, // Engaged hock on strike
+  { t: 0.24, v: -0.26 },
+  { t: 0.50, v: -0.06 }, // Snapped straight at full push-off
+  { t: 0.75, v: -0.88 }, // Deep hock fold during forward swing!
+  { t: 0.92, v: -0.45 }
+];
+const HIND_FET_KEYS = [
+  { t: 0.00, v: -0.10 },
+  { t: 0.24, v:  0.36 },
+  { t: 0.50, v: -0.26 },
+  { t: 0.75, v:  0.20 }
+];
+
+const _reinInvMat = new THREE.Matrix4();
+const _reinHandLocal = new THREE.Vector3();
+const _reinBitLocal = new THREE.Vector3();
+const _reinDir = new THREE.Vector3();
+const _reinUp = new THREE.Vector3(0, 1, 0);
+
+function updateDynamicReins(vis) {
+  vis.bodyGroup.updateMatrixWorld(true);
+  _reinInvMat.copy(vis.bodyGroup.matrixWorld).invert();
+  const anchors = [vis.jArmL.handAnchor, vis.jArmR.handAnchor];
+  for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
+    const rein = vis.reins[sideIdx];
+    const hand = anchors[sideIdx];
+    const bit = vis.bitAnchors[sideIdx];
+    if (!rein || !hand || !bit) continue;
+    _reinHandLocal.setFromMatrixPosition(hand.matrixWorld).applyMatrix4(_reinInvMat);
+    _reinBitLocal.setFromMatrixPosition(bit.matrixWorld).applyMatrix4(_reinInvMat);
+    const dist = _reinHandLocal.distanceTo(_reinBitLocal);
+    if (dist > 0.05) {
+      rein.position.lerpVectors(_reinHandLocal, _reinBitLocal, 0.5);
+      rein.scale.set(1, dist, 1);
+      _reinDir.subVectors(_reinBitLocal, _reinHandLocal).normalize();
+      rein.quaternion.setFromUnitVectors(_reinUp, _reinDir);
+    }
+  }
+}
+
+function animateHorsePose(vis, phase, staminaFrac, whipTimer, leanRad, clockSec, elapsedSec) {
+  const isFatigued = vis.isCooldown || (vis.speedMps < 7.8 && elapsedSec > 8.0);
+  const sweatLevel = isFatigued ? 1.0 : Math.max(0, 1.0 - staminaFrac) * 0.58;
+  vis.coatMat.roughness = 0.34 - sweatLevel * 0.20;
+  vis.coatMat.clearcoat = 0.52 + sweatLevel * 0.44;
+  vis.darkCoatMat.roughness = vis.coatMat.roughness + 0.05;
+  vis.sweatMat.opacity = isFatigued ? 0.44 : Math.max(0, (0.35 - staminaFrac) * 0.55);
+
+  vis.bodyGroup.rotation.z = leanRad;
+
+  const p = vis.procParts;
+  const speedScale = Math.min(1.0, Math.max(0.0, vis.speedMps / 15.0));
+
+  if (speedScale < 0.05) {
+    // Calm standing alert stance inside Starting Gate (jockey crouched ready over crest)
+    const breathe = Math.sin(clockSec * 2.2) * 0.012;
+    vis.bodyGroup.position.y = 0;
+    vis.bodyGroup.rotation.x = 0;
+    p.torso.scale.set(1.0 + breathe, 1.0, 1.0);
+    p.fl.hip.rotation.x = -0.02; p.fl.knee.rotation.x = 0.04; p.fl.fetlock.rotation.x = 0.02;
+    p.fr.hip.rotation.x =  0.03; p.fr.knee.rotation.x = 0.04; p.fr.fetlock.rotation.x = 0.02;
+    p.hl.hip.rotation.x =  0.08; p.hl.knee.rotation.x = -0.16; p.hl.fetlock.rotation.x = 0;
+    p.hr.hip.rotation.x =  0.04; p.hr.knee.rotation.x = -0.14; p.hr.fetlock.rotation.x = 0;
+    p.neckGroup.rotation.x = 0.06 + Math.sin(clockSec * 1.4) * 0.03;
+    p.headPivot.rotation.x = -0.04;
+    p.tailGroup.rotation.x = -0.06 + Math.sin(clockSec * 2.6) * 0.04;
+
+    vis.jockeyGroup.position.set(0, 1.70, 0.07);
+    vis.jockeyGroup.rotation.x = 0;
+    vis.jLegsGroup.rotation.x = 0;
+    vis.jTorsoPivot.rotation.x = 0.86;
+    vis.jHeadPivot.rotation.x = -0.72;
+    // Correct crouch arm angles: negative rotation brings arms down & forward toward neck crest!
+    vis.jArmL.shoulder.rotation.set(-1.24, 0, -0.18);
+    vis.jArmL.elbow.rotation.set(-0.78, 0.18, 0);
+    vis.jArmR.shoulder.rotation.set(-1.24, 0, 0.18);
+    vis.jArmR.elbow.rotation.set(-0.78, -0.18, 0);
+    vis.whipArm.rotation.set(0.35, 0, -0.15);
+    updateDynamicReins(vis);
+    return;
+  }
+
+  const rad = phase * Math.PI * 2;
+  // Asymmetric suspension lift & barrel pitch (gathered crouch -> airborne stretched flight!)
+  const bob = Math.sin(rad * 2 - 0.5) * (0.095 * speedScale);
+  const bodyPitch = isFatigued ? 0.01 : Math.sin(rad + 0.4) * 0.082 * speedScale;
+  vis.bodyGroup.position.y = bob;
+  vis.bodyGroup.rotation.x = bodyPitch;
+
+  if (isFatigued) {
+    const pant = 1.0 + Math.sin(clockSec * 6.5) * 0.042;
+    p.torso.scale.set(pant, 1.0, 1.0);
+  } else {
+    p.torso.scale.set(1.0, 1.0, 1.0);
+  }
+
+  // Right-lead 4-beat gallop offsets: Hind Left (0.50), Hind Right (0.64), Fore Left (0.00), Fore Right (0.14)
+  const flP = (phase + 0.00) % 1.0;
+  const frP = (phase + 0.14) % 1.0;
+  const hlP = (phase + 0.48) % 1.0;
+  const hrP = (phase + 0.63) % 1.0;
+
+  const amp = 0.36 + 0.64 * speedScale;
+  p.fl.hip.rotation.x = sampleCyclicCurve(flP, FORE_HIP_KEYS) * amp;
+  p.fl.knee.rotation.x = sampleCyclicCurve(flP, FORE_KNEE_KEYS) * amp;
+  p.fl.fetlock.rotation.x = sampleCyclicCurve(flP, FORE_FET_KEYS) * amp;
+
+  p.fr.hip.rotation.x = sampleCyclicCurve(frP, FORE_HIP_KEYS) * amp;
+  p.fr.knee.rotation.x = sampleCyclicCurve(frP, FORE_KNEE_KEYS) * amp;
+  p.fr.fetlock.rotation.x = sampleCyclicCurve(frP, FORE_FET_KEYS) * amp;
+
+  p.hl.hip.rotation.x = sampleCyclicCurve(hlP, HIND_HIP_KEYS) * amp;
+  p.hl.knee.rotation.x = sampleCyclicCurve(hlP, HIND_HOCK_KEYS) * amp;
+  p.hl.fetlock.rotation.x = sampleCyclicCurve(hlP, HIND_FET_KEYS) * amp;
+
+  p.hr.hip.rotation.x = sampleCyclicCurve(hrP, HIND_HIP_KEYS) * amp;
+  p.hr.knee.rotation.x = sampleCyclicCurve(hrP, HIND_HOCK_KEYS) * amp;
+  p.hr.fetlock.rotation.x = sampleCyclicCurve(hrP, HIND_FET_KEYS) * amp;
+
+  // Neck & Head Extension + Expressive Ear Alertness (rhythmic full stretch on drive + tired post-race droop)
+  if (isFatigued) {
+    p.neckGroup.rotation.x = 0.38 + Math.sin(clockSec * 3.8) * 0.08;
+    p.headPivot.rotation.x = 0.18 + Math.cos(clockSec * 3.8) * 0.05;
+    p.earL.rotation.x = 0.05;
+    p.earR.rotation.x = 0.05;
+  } else {
+    const fatigueNod = staminaFrac < 0.25 ? Math.sin(rad * 1.5) * 0.08 : 0;
+    p.neckGroup.rotation.x = Math.cos(rad - 0.3) * 0.26 * speedScale + fatigueNod + (whipTimer > 0 ? 0.12 : 0);
+    p.headPivot.rotation.x = -Math.cos(rad - 0.3) * 0.18 * speedScale;
+    const earPin = whipTimer > 0 ? -0.24 : (0.24 - speedScale * 0.20);
+    p.earL.rotation.x = earPin + Math.sin(clockSec * 4.5) * 0.04;
+    p.earR.rotation.x = earPin - Math.sin(clockSec * 4.5) * 0.04;
+  }
+
+  for (let m = 0; m < p.maneSegs.length; m++) {
+    p.maneSegs[m].rotation.x = -0.14 + Math.cos(rad * 1.6 + m * 0.55) * 0.14 * speedScale;
+    p.maneSegs[m].rotation.z = 0.08 + Math.sin(rad * 1.5 + m * 0.65) * 0.22 * speedScale;
+  }
+  p.tailGroup.rotation.x = -0.14 + Math.sin(rad * 1.5) * 0.16 * speedScale;
+  p.tailGroup.rotation.y = Math.cos(rad) * 0.08 * speedScale;
+  p.tailLeft.rotation.y = -0.09 + Math.sin(rad * 2.0) * 0.09 * speedScale;
+  p.tailRight.rotation.y = 0.09 - Math.sin(rad * 2.0) * 0.09 * speedScale;
+
+  // Dynamic Two-Point Suspension Jockey Kinematics (active scrubbing, hip drive, shoulder roll & whip drive!)
+  if (isFatigued) {
+    vis.jockeyGroup.position.set(0, 1.67, 0.06);
+    vis.jockeyGroup.rotation.x = 0;
+    vis.jLegsGroup.rotation.x = 0;
+    vis.jTorsoPivot.rotation.set(0.36 + Math.sin(clockSec * 2.5) * 0.04, 0, leanRad * 0.15);
+    vis.jHeadPivot.rotation.set(-0.26, 0, 0);
+    vis.jArmL.shoulder.rotation.set(-0.82, 0, -0.16);
+    vis.jArmL.elbow.rotation.set(-0.72, 0.20, 0);
+    vis.jArmR.shoulder.rotation.set(-0.98 + Math.sin(clockSec * 6.0) * 0.16, 0, 0.12);
+    vis.jArmR.elbow.rotation.set(-0.68, -0.22, 0);
+    vis.whipArm.rotation.set(0.32, 0, -0.18);
+  } else {
+    const drivePump = Math.cos(rad - 0.25);
+    const rem = (latestFrame && latestFrame.remainingM != null) ? latestFrame.remainingM : 800;
+    const sprintIntensity = (rem <= 450 || whipTimer > 0) ? 1.38 : (0.85 + 0.35 * speedScale);
+    const crouchAngle = 1.12 + speedScale * 0.14 + (rem <= 450 ? 0.08 : 0) + (whipTimer > 0 ? 0.10 : 0) + drivePump * 0.155 * sprintIntensity;
+
+    // Rider hips push forward & back with each stride while knees absorb vertical lift
+    vis.jockeyGroup.position.set(
+      0,
+      1.71 - bob * 0.72 + drivePump * 0.026 * speedScale + (1 - speedScale) * 0.03,
+      0.08 + drivePump * 0.048 * sprintIntensity
+    );
+    vis.jockeyGroup.rotation.x = -bodyPitch * 0.56 + drivePump * 0.055 * speedScale;
+    vis.jLegsGroup.rotation.x = bob * 1.05 - drivePump * 0.085 * speedScale;
+    vis.jTorsoPivot.rotation.set(
+      crouchAngle,
+      Math.sin(rad) * 0.125 * sprintIntensity,
+      leanRad * 0.36
+    );
+    vis.jHeadPivot.rotation.set(
+      -crouchAngle * 0.85 + drivePump * 0.075,
+      -Math.sin(rad) * 0.08 * sprintIntensity,
+      -leanRad * 0.22
+    );
+
+    // Vigorous rein scrubbing & athletic push synced to neck stretch
+    const armDrive = drivePump * 0.38 * sprintIntensity;
+    vis.jArmL.shoulder.rotation.set(-crouchAngle - 0.30 - armDrive, 0, -0.21);
+    vis.jArmL.elbow.rotation.set(-0.84 + armDrive * 0.92, 0.22, 0);
+
+    if (whipTimer > 0) {
+      const flick = Math.sin(whipTimer * 26);
+      vis.jArmR.shoulder.rotation.set(-crouchAngle - 0.06 + flick * 0.66, 0, 0.34 + Math.max(0, flick) * 0.30);
+      vis.jArmR.elbow.rotation.set(-0.58 - flick * 0.50, -0.22, 0);
+      vis.whipArm.rotation.set(-0.44 + flick * 1.42, 0, -0.25);
+    } else {
+      vis.jArmR.shoulder.rotation.set(-crouchAngle - 0.30 - armDrive, 0, 0.21);
+      vis.jArmR.elbow.rotation.set(-0.84 + armDrive * 0.92, -0.22, 0);
+      vis.whipArm.rotation.set(0.42 - drivePump * 0.14, 0, -0.16);
+    }
+  }
+  updateDynamicReins(vis);
+}
+
+function lerpAngle(a, b, t) {
+  let d = b - a;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return a + d * t;
+}
+
+// ==================== LIGHTING & QUALITY ====================
+function applyLighting(mode) {
+  currentLighting = mode;
+  if (skyDome && skyDome.material) {
+    skyDome.material.map = makeSkyDomeTexture(mode);
+    skyDome.material.needsUpdate = true;
+  }
+  if (mode === "DAY") {
+    scene.background = new THREE.Color(0x5296d5);
+    scene.fog = new THREE.FogExp2(0x8ec5ef, 0.0010);
+    ambientLight.color.setHex(0xffffff);
+    ambientLight.intensity = 0.56;
+    hemiLight.color.setHex(0xdbeafe);
+    hemiLight.groundColor.setHex(0x16381a);
+    hemiLight.intensity = 0.92;
+    sunLight.color.setHex(0xfffbeb);
+    sunLight.intensity = 2.45;
+    if (packLight) packLight.intensity = 1.0;
+  } else if (mode === "SUNSET") {
+    scene.background = new THREE.Color(0x4b1d47);
+    scene.fog = new THREE.FogExp2(0x73323e, 0.0012);
+    ambientLight.color.setHex(0xfde68a);
+    ambientLight.intensity = 0.54;
+    hemiLight.color.setHex(0xfdba74);
+    hemiLight.groundColor.setHex(0x211824);
+    hemiLight.intensity = 0.90;
+    sunLight.color.setHex(0xfb923c);
+    sunLight.intensity = 2.25;
+    if (packLight) packLight.intensity = 1.8;
+  } else {
+    scene.background = new THREE.Color(0x0c1b3a);
+    scene.fog = new THREE.FogExp2(0x0d1f42, 0.0011);
+    ambientLight.color.setHex(0xcbe5ff);
+    ambientLight.intensity = 0.64;
+    hemiLight.color.setHex(0x93c5fd);
+    hemiLight.groundColor.setHex(0x133320);
+    hemiLight.intensity = 0.96;
+    sunLight.color.setHex(0xf0f9ff);
+    sunLight.intensity = 2.35;
+    if (packLight) packLight.intensity = 2.9;
+  }
+}
+
+function applyQuality(q) {
+  currentQuality = q;
+  if (!renderer) return;
+  if (q === "LOW") {
+    renderer.setPixelRatio(1.0);
+    renderer.shadowMap.enabled = false;
+  } else if (q === "MEDIUM") {
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    renderer.shadowMap.enabled = true;
+  } else {
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2.0));
+    renderer.shadowMap.enabled = true;
+  }
+}
+
+// ==================== BRIDGE API CALLED FROM ANDROID ====================
+function handleArenaUpdate(payload) {
+  const prevCam = cameraMode;
+  latestFrame = payload;
+  if (payload.cameraMode) {
+    cameraMode = payload.cameraMode;
+    const isChaseHeroSwap =
+      (prevCam === "CHASE" && cameraMode === "HERO_FINAL_200") ||
+      (prevCam === "HERO_FINAL_200" && cameraMode === "CHASE");
+    if (cameraMode !== prevCam && !isChaseHeroSwap) {
+      firstCamSnapPending = true;
+    }
+  }
+  if (payload.lighting && payload.lighting !== currentLighting) applyLighting(payload.lighting);
+  if (payload.quality && payload.quality !== currentQuality) applyQuality(payload.quality);
+
+  const L = payload.L || 420;
+  const R = payload.R || 125;
+  const W = payload.W || 24;
+  const finishS = payload.finishS || 0;
+  const raceDist = payload.raceDist || 1600;
+  const surface = payload.surface || "CIM";
+  const cond = payload.cond || "IYI";
+  const stallCount = Math.max(6, Math.min(14, payload.stallCount || (payload.horses ? payload.horses.length : 12)));
+  const sig = `${L}_${R}_${W}_${finishS}_${raceDist}_${surface}_${cond}_${currentLighting}_${currentQuality}_${stallCount}`;
+
+  if (sig !== currentTrackSig) {
+    currentTrackSig = sig;
+    buildTrackEnvironment(L, R, W, finishS, raceDist, surface, cond, currentLighting, stallCount);
+  }
+
+  // Open split starting gate doors symmetrically + turn beacon green on race release
+  const elapsedSec = payload.elapsedSec ?? 0;
+  const doorAngle = (cameraMode === "START_GATE") ? 0 : Math.min(1.50, elapsedSec * 3.4);
+  for (const door of gateDoors) {
+    door.rotation.y = doorAngle * (door.userData.dir || 1);
+  }
+  if (startBeaconMat) {
+    startBeaconMat.color.setHex(cameraMode === "START_GATE" ? 0xef4444 : 0x22c55e);
+  }
+
+  const leaderTxt = payload.leaderLabel || "Yarış Başladı";
+  const clockTxt = payload.clockFormatted || "00:00.0";
+  const remTxt = `${Math.round(payload.remainingM ?? raceDist)}m`;
+  updateToteboardTexture(leaderTxt, clockTxt, remTxt, `${surface} • ${cond}`);
+
+  const activeIds = new Set();
+  for (const h of payload.horses) {
+    activeIds.add(h.id);
+    let vis = horseNodes.get(h.id);
+    if (!vis) {
+      vis = createHorseVisual(h);
+      horseNodes.set(h.id, vis);
+    }
+    vis.targetX = h.x;
+    vis.targetZ = h.z;
+    vis.targetYaw = h.yaw;
+    vis.targetLean = h.lean || 0;
+    vis.targetPhase = h.phase || 0;
+    vis.speedMps = h.speedMps || 0;
+    vis.staminaFrac = h.staminaFrac ?? 1;
+    vis.whipTimer = h.whipTimer || 0;
+    vis.isCooldown = !!payload.isCooldown;
+
+    if (h.speedMps > 7.5) {
+      const pPrev = vis.lastPhase;
+      const pCur = h.phase;
+      const wrapped = pCur < pPrev;
+      const beats = [0.04, 0.18, 0.52, 0.67];
+      for (let bi = 0; bi < beats.length; bi++) {
+        const b = beats[bi];
+        const hit = wrapped ? (b >= pPrev || b < pCur) : (b >= pPrev && b < pCur);
+        if (hit) {
+          emitHoofParticles(h.x, h.z, -h.yaw + Math.PI * 0.5, surface, cond, h.speedMps);
+          break;
+        }
+      }
+    }
+    vis.lastPhase = h.phase;
+
+    const ring = vis.root.getObjectByName("playerRing");
+    if (ring) {
+      ring.material.color.setHex(payload.isFlow ? 0xf5c451 : 0x38bdf8);
+    }
+  }
+  for (const [id, vis] of horseNodes.entries()) {
+    if (!activeIds.has(id)) {
+      horsesGroup.remove(vis.root);
+      horseNodes.delete(id);
+    }
+  }
+
+  if (payload.collisionBurst) {
+    emitCollisionBurst(payload.collisionBurst.x, payload.collisionBurst.z);
+  }
+  if (payload.whipShake) {
+    camShakeAmp = Math.max(camShakeAmp, 0.22);
+  }
+
+  const speedLinesEl = document.getElementById('speedLines');
+  if (speedLinesEl) {
+    const showLines = (payload.isFlow || (payload.playerSpeedKmh >= 59 && cameraMode !== "LOBBY_AMBIENT"));
+    speedLinesEl.style.opacity = showLines ? "1" : "0";
+  }
+
+  const flashEl = document.getElementById('flashOverlay');
+  if (flashEl && cameraMode !== "LOBBY_AMBIENT" && (payload.remainingM <= 30 || cameraMode === "PHOTO_FINISH")) {
+    const now = performance.now();
+    if (now - lastFlashMs > 420 && Math.random() < 0.35) {
+      lastFlashMs = now;
+      flashEl.style.opacity = "0.65";
+      setTimeout(() => { flashEl.style.opacity = "0"; }, 90);
+    }
+  }
+}
+
+// ==================== INIT & RENDER LOOP ====================
+function initThreeArena() {
+  try {
+    scene = new THREE.Scene();
+    camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.2, 850);
+    renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+    const gl = renderer.getContext();
+    if (!gl || gl.isContextLost()) {
+      throw new Error("WebGL context unavailable");
+    }
+    maxAniso = Math.min(8, renderer.capabilities?.getMaxAnisotropy?.() || 4);
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.08;
+
+    const mount = document.getElementById('threeCanvasMount');
+    mount.appendChild(renderer.domElement);
+
+    // Sky Dome Gradient Horizon
+    skyDome = new THREE.Mesh(
+      new THREE.SphereGeometry(520, 28, 18),
+      new THREE.MeshBasicMaterial({
+        map: makeSkyDomeTexture("NIGHT"),
+        side: THREE.BackSide,
+        depthWrite: false,
+        fog: false
+      })
+    );
+    scene.add(skyDome);
+
+    ambientLight = new THREE.AmbientLight(0xcbe5ff, 0.88);
+    scene.add(ambientLight);
+
+    hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x1b4328, 1.15);
+    scene.add(hemiLight);
+
+    sunLight = new THREE.DirectionalLight(0xf0f9ff, 2.25);
+    sunLight.position.set(45, 70, 35);
+    sunLight.castShadow = true;
+    sunLight.shadow.mapSize.set(2048, 2048);
+    sunLight.shadow.bias = -0.0005;
+    const d = 26;
+    sunLight.shadow.camera.left = -d; sunLight.shadow.camera.right = d;
+    sunLight.shadow.camera.top = d; sunLight.shadow.camera.bottom = -d;
+    sunLight.shadow.camera.near = 10; sunLight.shadow.camera.far = 160;
+    scene.add(sunLight);
+    scene.add(sunLight.target);
+
+    packLight = new THREE.PointLight(0xfffbeb, 3.2, 160, 1.0);
+    packLight.position.set(0, 26, -125);
+    scene.add(packLight);
+
+    scene.add(trackGroup);
+    scene.add(horsesGroup);
+    scene.add(fxGroup);
+    initParticles();
+    applyLighting("NIGHT");
+    applyQuality("HIGH");
+
+    buildTrackEnvironment(420, 125, 24, 357, 1600, "CIM", "IYI", "NIGHT", 12);
+
+    window.__threeArenaUpdate = handleArenaUpdate;
+    if (window.__pendingArenaFrame) {
+      handleArenaUpdate(window.__pendingArenaFrame);
+    }
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    let lastT = performance.now();
+    let verifiedFirstFrame = false;
+
+    function animate(now) {
+      requestAnimationFrame(animate);
+      const dt = Math.min(0.05, (now - lastT) / 1000);
+      lastT = now;
+      ambientClock += dt;
+
+      const poseLerp = 1 - Math.exp(-dt / 0.045);
+      let playerVis = null;
+      for (const [, vis] of horseNodes.entries()) {
+        vis.x += (vis.targetX - vis.x) * poseLerp;
+        vis.z += (vis.targetZ - vis.z) * poseLerp;
+        vis.yaw = lerpAngle(vis.yaw, vis.targetYaw, poseLerp);
+        vis.lean += (vis.targetLean - vis.lean) * poseLerp;
+
+        let dPhase = vis.targetPhase - vis.phase;
+        if (dPhase < -0.5) dPhase += 1.0;
+        if (dPhase > 0.5) dPhase -= 1.0;
+        vis.phase = (vis.phase + dPhase * poseLerp + 1.0) % 1.0;
+
+        vis.root.position.set(vis.x, 0, vis.z);
+        vis.root.rotation.y = -vis.yaw + Math.PI * 0.5;
+        const eSec = latestFrame?.elapsedSec ?? 0;
+        animateHorsePose(vis, vis.phase, vis.staminaFrac, vis.whipTimer, vis.lean, ambientClock, eSec);
+        if ((vis.isCooldown || (vis.speedMps < 7.8 && eSec > 8)) && (ambientClock - vis.lastSteamClock > 0.72)) {
+          vis.lastSteamClock = ambientClock;
+          emitNostrilSteam(vis.x, vis.z, vis.yaw);
+        }
+        if (vis.isPlayer) playerVis = vis;
+      }
+
+      const focusX = playerVis ? playerVis.x : 0;
+      const focusZ = playerVis ? playerVis.z : -125;
+      updateParticles(dt, focusX, focusZ, latestFrame?.cond || "IYI");
+      if (skyDome) skyDome.position.set(focusX, 0, focusZ);
+
+      if (latestFrame && latestFrame.horses && latestFrame.horses.length > 0) {
+        const p = latestFrame.horses.find(h => h.isPlayer) || latestFrame.horses[0];
+        const px = playerVis ? playerVis.x : p.x;
+        const pz = playerVis ? playerVis.z : p.z;
+        const pyaw = playerVis ? playerVis.yaw : p.yaw;
+        const heading = -pyaw + Math.PI * 0.5;
+        const fwdX = Math.sin(heading), fwdZ = Math.cos(heading);
+        const rightX = -Math.cos(heading), rightZ = Math.sin(heading);
+
+        let desiredCam, desiredLook, targetFov = 60;
+        if (cameraMode === "LOBBY_AMBIENT") {
+          const ang = ambientClock * 0.25;
+          desiredCam = new THREE.Vector3(px + Math.cos(ang) * 14, 5.5, pz + Math.sin(ang) * 14);
+          desiredLook = new THREE.Vector3(px + fwdX * 4, 1.5, pz + fwdZ * 4);
+          targetFov = 58;
+        } else if (cameraMode === "START_GATE") {
+          desiredCam = new THREE.Vector3(px + fwdX * 8.4 + rightX * 5.2, 2.95, pz + fwdZ * 8.4 + rightZ * 5.2);
+          desiredLook = new THREE.Vector3(px + fwdX * 0.6, 1.48, pz + fwdZ * 0.6);
+          targetFov = 48;
+        } else if (cameraMode === "PHOTO_FINISH") {
+          // Cinematic last-30m side-wire telephoto tracking shot anchored cleanly on the finish line view
+          const lead = latestFrame.horses[0] || p;
+          const L = latestFrame.L || 420;
+          const R = latestFrame.R || 125;
+          const W = latestFrame.W || 24;
+          const finCamPose = trackPose((latestFrame.finishS || 357) + 1.5, W + 11.5, L, R);
+          desiredCam = new THREE.Vector3(finCamPose.x, 2.55, finCamPose.z);
+          desiredLook = new THREE.Vector3(lead.x, 1.35, lead.z);
+          targetFov = 40;
+        } else if (cameraMode === "PODIUM") {
+          // Post-race intimate close-up orbiting the player's fatigued horse & patting jockey
+          const orbit = ambientClock * 0.35;
+          desiredCam = new THREE.Vector3(
+            px + rightX * 3.8 * Math.cos(orbit) + fwdX * 2.8,
+            1.78,
+            pz + rightZ * 3.8 * Math.cos(orbit) + fwdZ * 2.8 + Math.sin(orbit) * 1.4
+          );
+          desiredLook = new THREE.Vector3(px + fwdX * 0.35, 1.48, pz + fwdZ * 0.35);
+          targetFov = 44;
+        } else if (cameraMode === "TV_BROADCAST") {
+          // Elevated TJK Infield Tower Broadcast Camera: high telephoto sightline clearing inner white fence cleanly!
+          const L = latestFrame.L || 420;
+          const R = latestFrame.R || 125;
+          if (p.s !== undefined) {
+            const tvCamPose = trackPose(p.s + 20.5, -5.6, L, R);
+            desiredCam = new THREE.Vector3(tvCamPose.x, 8.4, tvCamPose.z);
+          } else {
+            desiredCam = new THREE.Vector3(px + fwdX * 19.5 + rightX * 6.0, 8.4, pz + fwdZ * 19.5 + rightZ * 6.0);
+          }
+          desiredLook = new THREE.Vector3(px + fwdX * 2.5, 1.38, pz + fwdZ * 2.5);
+          targetFov = 34;
+        } else if (cameraMode === "JOCKEY_FPV") {
+          const bobY = Math.sin((playerVis ? playerVis.phase : p.phase) * Math.PI * 4) * 0.08;
+          desiredCam = new THREE.Vector3(px + fwdX * 0.42, 2.34 + bobY, pz + fwdZ * 0.42);
+          desiredLook = new THREE.Vector3(px + fwdX * 14, 1.56 + bobY * 0.45, pz + fwdZ * 14);
+          targetFov = 72;
+        } else if (cameraMode === "HELICAM") {
+          desiredCam = new THREE.Vector3(px - fwdX * 10.5 + rightX * 8.5, 13.8, pz - fwdZ * 10.5 + rightZ * 8.5);
+          desiredLook = new THREE.Vector3(px + fwdX * 6.5, 1.1, pz + fwdZ * 6.5);
+          targetFov = 50;
+        } else {
+          // Tight low behind-the-horse 3/4 chase view showcasing horse muscles & active pumping jockey
+          const speedFrac = Math.min(1, Math.max(0, (p.speedMps - 11) / 7));
+          const rem = latestFrame.remainingM ?? 800;
+          const isHero = cameraMode === "HERO_FINAL_200" || (rem <= 220 && rem > 0);
+          const lag = isHero ? 3.15 : (3.55 - speedFrac * 0.25);
+          const side = isHero ? 0.88 : 0.52;
+          const height = isHero ? 1.84 : (1.96 + speedFrac * 0.08);
+          const lookDist = isHero ? 9.5 : 10.5;
+
+          desiredCam = new THREE.Vector3(px - fwdX * lag + rightX * side, height, pz - fwdZ * lag + rightZ * side);
+          desiredLook = new THREE.Vector3(px + fwdX * lookDist, 1.50, pz + fwdZ * lookDist);
+          targetFov = (isHero ? 64 : 60) + speedFrac * 9;
+        }
+
+        if (camera.aspect < 0.75 && cameraMode !== "TV_BROADCAST") targetFov = Math.min(84, targetFov + 6);
+
+        if (firstCamSnapPending) {
+          camPos.copy(desiredCam);
+          camLook.copy(desiredLook);
+          camera.fov = targetFov;
+          firstCamSnapPending = false;
+        } else {
+          const camSmoothRate = cameraMode === "JOCKEY_FPV" ? 0.06 : 0.16;
+          const smooth = 1 - Math.exp(-dt / camSmoothRate);
+          camPos.lerp(desiredCam, smooth);
+          camLook.lerp(desiredLook, smooth);
+          camera.fov += (targetFov - camera.fov) * smooth;
+        }
+        camera.updateProjectionMatrix();
+
+        let sx = 0, sy = 0;
+        if (camShakeAmp > 0.005) {
+          sx = (Math.random() - 0.5) * camShakeAmp;
+          sy = (Math.random() - 0.5) * camShakeAmp;
+          camShakeAmp *= Math.exp(-dt / 0.14);
+        }
+
+        camera.position.set(camPos.x + sx, camPos.y + sy, camPos.z);
+        camera.lookAt(camLook);
+
+        const targetRoll = (p.lean || 0) * (cameraMode === "JOCKEY_FPV" ? 0.42 : 0.20);
+        camRoll += (targetRoll - camRoll) * 0.12;
+        camera.rotation.z += camRoll;
+
+        sunLight.position.set(px + 35, 65, pz + 25);
+        sunLight.target.position.set(px, 0, pz);
+        packLight.position.set(px, 24, pz);
+      } else {
+        const a = ambientClock * 0.25;
+        camera.position.set(Math.cos(a) * 18, 7, -125 + Math.sin(a) * 18);
+        camera.lookAt(0, 1.5, -125);
+        packLight.position.set(0, 24, -125);
+      }
+
+      renderer.render(scene, camera);
+
+      if (!verifiedFirstFrame) {
+        verifiedFirstFrame = true;
+        window.__threeArenaReady = true;
+        const fb = document.getElementById('fallbackCanvas');
+        if (fb) fb.style.display = 'none';
+      }
+    }
+    requestAnimationFrame(animate);
+  } catch (err) {
+    // Keep immediate fallbackCanvas active if WebGL/Three initialization fails
+    window.__threeArenaReady = false;
+  }
+}
+
+initThreeArena();
+</script>
+</body>
+</html>

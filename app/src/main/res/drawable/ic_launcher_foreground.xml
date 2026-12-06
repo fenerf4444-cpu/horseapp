@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer subtle gold ring crest -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#F5C451"
+        android:strokeAlpha="0.45"
+        android:strokeWidth="2.0"
+        android:pathData="M54,22 A32,32 0 1,1 53.99,22 Z" />
+    <!-- Bold gold thoroughbred horse head silhouette -->
+    <path
+        android:fillColor="#F5C451"
+        android:pathData="M34,78 L37,58 C37,48 43,39 51,34 L49,27 L55,31 L59,25 L61,32 C66,34 71,39 75,47 L78,54 C79,56 77,59 74,60 L66,61 L63,56 L58,59 C56,64 56,71 58,78 Z" />
+    <!-- Mane & neck accent -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M39,57 C41,47 46,40 52,36 L50,43 C46,47 43,52 42,58 Z" />
+</vector>
