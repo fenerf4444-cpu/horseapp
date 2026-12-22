@@ -28,14 +28,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Casino
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -59,6 +62,7 @@ import com.example.domain.HorseCoat
 import com.example.domain.ModelConfidence
 import com.example.domain.RiskTier
 import com.example.domain.Runner
+import com.example.domain.TrackCondition
 import com.example.player.MountEligibility
 import com.example.simulation.JockeyControlMode
 import com.example.ui.components.FintechBorderColor
@@ -71,6 +75,8 @@ import com.example.ui.components.GlassPill
 import com.example.ui.components.GlassPrimaryButton
 import com.example.ui.components.ScoringFactorBreakdownGrid
 import com.example.ui.components.SilkBadge
+import com.example.ui.components.WeatherConditionCard
+import com.example.ui.components.toWeatherDisplayLabel
 import com.example.ui.theme.AmberWarn
 import com.example.ui.theme.ArenaGold
 import com.example.ui.theme.CrimsonDanger
@@ -89,12 +95,18 @@ fun MountSelectionScreen(
     onSelectMount: (MountEligibility) -> Unit,
     onToggleCompare: (Runner) -> Unit,
     onSelectControlMode: (JockeyControlMode) -> Unit,
+    onUpdateCustomCoatHex: (String) -> Unit = {},
+    onUpdateCustomSilkHex: (String) -> Unit = {},
     onStartRace: () -> Unit
 ) {
     val race = state.selectedRace ?: return
     val mountState = state.mountSelection ?: return
     var detailRunner by remember { mutableStateOf<Runner?>(null) }
     var showFullField by remember { mutableStateOf(true) }
+    var showRecommended by remember { mutableStateOf(true) }
+    var sortByFavorite by remember { mutableStateOf(false) }
+    var styleFilter by remember { mutableStateOf<com.example.domain.RaceStyle?>(null) }
+    var colorPickerTarget by remember { mutableStateOf<String?>(null) } // "coat" | "silk" | null
 
     Box(
         modifier = Modifier
@@ -122,26 +134,12 @@ fun MountSelectionScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("${race.raceNo}. Koşu • Binek Seçimi", style = MaterialTheme.typography.headlineMedium, color = ArenaGold)
                     Text(
-                        text = "${race.distanceMeters}m ${race.surface.labelTr} (${race.trackCondition.labelTr}) • ${race.groupText} • ${race.breed.labelTr}",
+                        text = "${race.distanceMeters}m ${race.surface.labelTr} (${race.trackCondition.toWeatherDisplayLabel()}) • ${race.groupText} • ${race.breed.labelTr}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                // Reroll Pips ●●●
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.padding(end = 8.dp)
-                ) {
-                    repeat(3) { i ->
-                        Box(
-                            modifier = Modifier
-                                .size(10.dp)
-                                .clip(CircleShape)
-                                .background(if (i < mountState.rerollsRemaining) ArenaGold else Color(0xFF334155))
-                        )
-                    }
-                }
+                GlassPill(text = "TÜM ATLAR AÇIK", color = EmeraldOk)
             }
 
             LazyColumn(
@@ -205,30 +203,46 @@ fun MountSelectionScreen(
                 }
 
                 item {
-                    Text(
-                        text = if (mountState.usedRandomMount) "Rastgele Seçilen Binek" else "Sana Sunulan 3 Aday",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = Color.White
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showRecommended = !showRecommended },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (mountState.usedRandomMount) "Rastgele Seçilen Binek" else "Öne Çıkan 3 Aday",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (showRecommended) "Gizle ▲" else "Göster ▼",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NeonCyan
+                        )
+                    }
                 }
 
                 // 3 Candidates (or selected random mount)
-                val visibleCandidates = if (mountState.usedRandomMount && mountState.selectedMount != null) {
-                    listOf(mountState.selectedMount)
-                } else {
-                    mountState.candidates
-                }
-                items(visibleCandidates.size) { idx ->
-                    val elig = visibleCandidates[idx]
-                    val isSelected = mountState.selectedMount?.runner?.compoundId == elig.runner.compoundId
-                    RunnerGlassCard(
-                        elig = elig,
-                        isSelected = isSelected,
-                        isCompared = state.compareRunners.any { it.compoundId == elig.runner.compoundId },
-                        onSelect = { onSelectMount(elig) },
-                        onOpenDetails = { detailRunner = elig.runner },
-                        onToggleCompare = { onToggleCompare(elig.runner) }
-                    )
+                if (showRecommended) {
+                    val visibleCandidates = if (mountState.usedRandomMount && mountState.selectedMount != null) {
+                        listOf(mountState.selectedMount)
+                    } else {
+                        mountState.candidates
+                    }
+                    items(visibleCandidates.size) { idx ->
+                        val elig = visibleCandidates[idx]
+                        val isSelected = mountState.selectedMount?.runner?.compoundId == elig.runner.compoundId
+                        RunnerGlassCard(
+                            elig = elig,
+                            isSelected = isSelected,
+                            isCompared = state.compareRunners.any { it.compoundId == elig.runner.compoundId },
+                            onSelect = { onSelectMount(elig) },
+                            onOpenDetails = { detailRunner = elig.runner },
+                            onToggleCompare = { onToggleCompare(elig.runner) }
+                        )
+                    }
                 }
 
                 // Side-by-Side Fintech Comparison Strip (max 3)
@@ -267,7 +281,7 @@ fun MountSelectionScreen(
                                             }
                                             FintechSymmetricRow(
                                                 items = listOf(
-                                                    FintechMetricItem("FAVORİ", cFav?.let { "$it." } ?: "-", if (cFav == 1) ArenaGold else Color.White),
+                                                    FintechMetricItem("BÜLTEN", cFav?.let { "$it. Sıra" } ?: "-", if (cFav == 1) ArenaGold else Color.White),
                                                     FintechMetricItem("GÜÇ", "$cPow", ArenaGold, progressFraction = cPow / 100f),
                                                     FintechMetricItem("OLASILIK", "%$cProb", NeonCyan, progressFraction = cProb / 100f)
                                                 ),
@@ -314,43 +328,107 @@ fun MountSelectionScreen(
                     }
                 }
 
-                // Full Race Field Row-by-Row (expanded by default, including locked & KOSMAZ horses)
+                // Live 3D Coat & Jockey Silk Color Customizer (shader-masked on GLB mesh)
                 item {
-                    GlassCard(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("toggle_full_field"),
-                        onClick = { showFullField = !showFullField }
-                    ) {
-                        Row(
+                    CoatAndSilkStudioCard(
+                        customCoatHex = state.settings.customCoatHex,
+                        customSilkHex = state.settings.customSilkHex,
+                        onSelectCoatHex = onUpdateCustomCoatHex,
+                        onSelectSilkHex = onUpdateCustomSilkHex,
+                        onOpenCustomPicker = { target -> colorPickerTarget = target }
+                    )
+                }
+
+                // Read-only Daily TJK Bulletin Weather & Track Surface Card
+                item {
+                    WeatherConditionCard(
+                        surfaceType = race.surface,
+                        activeCondition = race.trackCondition
+                    )
+                }
+
+                // Full Race Field Row-by-Row with Sort & Style Filter Bar
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GlassCard(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                                .testTag("toggle_full_field"),
+                            onClick = { showFullField = !showFullField }
                         ) {
-                            Column {
-                                Text(
-                                    text = "TÜM KOŞU LİSTESİ (${race.runners.size} Safkan • Satır Satır)",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = ArenaGold,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "Favori sırası, güç puanı, kulvar ve kiloyu tek bakışta incele",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFF94A3B8)
-                                )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column {
+                                    Text(
+                                        text = "TÜM KOŞU KADROSU (${race.activeRunners.size} Açık Safkan)",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = ArenaGold,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "İstediğin herhangi bir ata dokunarak hemen binebilirsin",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF94A3B8)
+                                    )
+                                }
+                                Text(if (showFullField) "▲" else "▼", color = ArenaGold)
                             }
-                            Text(if (showFullField) "▲" else "▼", color = ArenaGold)
+                        }
+
+                        if (showFullField) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                FilterChipPill(
+                                    text = if (sortByFavorite) "Sıra: Favori ↓" else "Sıra: Start No",
+                                    selected = sortByFavorite,
+                                    accent = NeonCyan,
+                                    onClick = { sortByFavorite = !sortByFavorite }
+                                )
+                                FilterChipPill(
+                                    text = "Tümü",
+                                    selected = styleFilter == null,
+                                    accent = ArenaGold,
+                                    onClick = { styleFilter = null }
+                                )
+                                com.example.domain.RaceStyle.entries.forEach { st ->
+                                    FilterChipPill(
+                                        text = st.labelTr,
+                                        selected = styleFilter == st,
+                                        accent = EmeraldOk,
+                                        onClick = { styleFilter = if (styleFilter == st) null else st }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
 
                 if (showFullField) {
                     val eligById = mountState.allField.associateBy { it.runner.compoundId }
-                    items(race.runners.size) { idx ->
-                        val r = race.runners[idx]
+                    val filteredRunners = race.runners
+                        .filter { r ->
+                            styleFilter == null || (!r.isScratched && r.style == styleFilter)
+                        }
+                        .let { list ->
+                            if (sortByFavorite) {
+                                list.sortedWith(
+                                    compareBy<Runner> { it.isScratched }
+                                        .thenBy { it.scoring?.favoriteRank ?: Int.MAX_VALUE }
+                                        .thenBy { it.no }
+                                )
+                            } else list
+                        }
+                    items(filteredRunners.size) { idx ->
+                        val r = filteredRunners[idx]
                         if (r.isScratched) {
                             GlassCard(
                                 modifier = Modifier
@@ -421,6 +499,229 @@ fun MountSelectionScreen(
             onDismiss = { detailRunner = null }
         )
     }
+
+    colorPickerTarget?.let { target ->
+        val isCoat = target == "coat"
+        val initialHex = if (isCoat) {
+            state.settings.customCoatHex.ifBlank { "#8a4b1f" }
+        } else {
+            state.settings.customSilkHex.ifBlank { "#1f7a5a" }
+        }
+        RgbColorPickerDialog(
+            title = if (isCoat) "Özel Tüy Rengi" else "Özel Forma Rengi",
+            initialHex = initialHex,
+            onConfirm = { pickedHex ->
+                if (isCoat) onUpdateCustomCoatHex(pickedHex) else onUpdateCustomSilkHex(pickedHex)
+                colorPickerTarget = null
+            },
+            onDismiss = { colorPickerTarget = null }
+        )
+    }
+}
+
+private data class ColorSwatchPreset(val label: String, val hex: String)
+
+private val HORSE_COAT_PRESETS = listOf(
+    ColorSwatchPreset("Doru", "#8a4b1f"),
+    ColorSwatchPreset("Kula", "#b8864b"),
+    ColorSwatchPreset("Yağız", "#1c1a19"),
+    ColorSwatchPreset("Al", "#b5532a"),
+    ColorSwatchPreset("Boz", "#9a9a9a"),
+    ColorSwatchPreset("Kır", "#e8e4dc")
+)
+
+private val JOCKEY_SILK_PRESETS = listOf(
+    ColorSwatchPreset("Yeşil", "#1f7a5a"),
+    ColorSwatchPreset("Kırmızı", "#c8321e"),
+    ColorSwatchPreset("Mavi", "#1f4fa0"),
+    ColorSwatchPreset("Sarı", "#e0b020"),
+    ColorSwatchPreset("Mor", "#6b2fa0"),
+    ColorSwatchPreset("Turuncu", "#e8652a")
+)
+
+@Composable
+private fun CoatAndSilkStudioCard(
+    customCoatHex: String,
+    customSilkHex: String,
+    onSelectCoatHex: (String) -> Unit,
+    onSelectSilkHex: (String) -> Unit,
+    onOpenCustomPicker: (String) -> Unit
+) {
+    GlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        borderAccent = NeonCyan.copy(alpha = 0.38f)
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.Palette, contentDescription = "Renk Stüdyosu", tint = ArenaGold, modifier = Modifier.size(18.dp))
+                    Text("Tüy & Forma Renk Stüdyosu", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                }
+                if (customCoatHex.isNotBlank() || customSilkHex.isNotBlank()) {
+                    Text(
+                        text = "Sıfırla",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = NeonCyan,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                onSelectCoatHex("")
+                                onSelectSilkHex("")
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            // Coat Swatches
+            Text("At Tüy Rengi", style = MaterialTheme.typography.labelSmall, color = Color(0xFFCBD5E1))
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                HORSE_COAT_PRESETS.forEach { preset ->
+                    SwatchPill(
+                        label = preset.label,
+                        hex = preset.hex,
+                        selected = customCoatHex.equals(preset.hex, ignoreCase = true),
+                        tag = "coat_${preset.label}",
+                        onClick = { onSelectCoatHex(preset.hex) }
+                    )
+                }
+                FilterChipPill(
+                    text = "Özel",
+                    selected = customCoatHex.isNotBlank() && HORSE_COAT_PRESETS.none { it.hex.equals(customCoatHex, true) },
+                    accent = ArenaGold,
+                    onClick = { onOpenCustomPicker("coat") }
+                )
+            }
+
+            // Silk Swatches
+            Text("Jokey Forma (Üst Giyim)", style = MaterialTheme.typography.labelSmall, color = Color(0xFFCBD5E1))
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                JOCKEY_SILK_PRESETS.forEach { preset ->
+                    SwatchPill(
+                        label = preset.label,
+                        hex = preset.hex,
+                        selected = customSilkHex.equals(preset.hex, ignoreCase = true),
+                        tag = "silk_${preset.label}",
+                        onClick = { onSelectSilkHex(preset.hex) }
+                    )
+                }
+                FilterChipPill(
+                    text = "Özel",
+                    selected = customSilkHex.isNotBlank() && JOCKEY_SILK_PRESETS.none { it.hex.equals(customSilkHex, true) },
+                    accent = NeonCyan,
+                    onClick = { onOpenCustomPicker("silk") }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwatchPill(
+    label: String,
+    hex: String,
+    selected: Boolean,
+    tag: String,
+    onClick: () -> Unit
+) {
+    val swatchColor = remember(hex) {
+        runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrElse { Color(0xFF8A4B1F) }
+    }
+    Row(
+        modifier = Modifier
+            .testTag(tag)
+            .clip(RoundedCornerShape(20.dp))
+            .background(if (selected) ArenaGold.copy(alpha = 0.22f) else Color(0x660B1328))
+            .border(1.dp, if (selected) ArenaGold else FintechBorderColor, RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(16.dp)
+                .clip(CircleShape)
+                .background(swatchColor)
+                .border(1.dp, Color.White.copy(alpha = 0.65f), CircleShape)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (selected) ArenaGold else Color.White,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+private fun RgbColorPickerDialog(
+    title: String,
+    initialHex: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val initArgb = remember(initialHex) {
+        runCatching { android.graphics.Color.parseColor(initialHex) }.getOrElse { 0xFF8A4B1F.toInt() }
+    }
+    var r by remember { mutableStateOf(android.graphics.Color.red(initArgb).toFloat()) }
+    var g by remember { mutableStateOf(android.graphics.Color.green(initArgb).toFloat()) }
+    var b by remember { mutableStateOf(android.graphics.Color.blue(initArgb).toFloat()) }
+    val previewColor = Color(r / 255f, g / 255f, b / 255f)
+    val hexOut = String.format("#%02x%02x%02x", r.roundToInt().coerceIn(0, 255), g.roundToInt().coerceIn(0, 255), b.roundToInt().coerceIn(0, 255))
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = NightNavyElevated,
+        title = { Text(title, color = ArenaGold, style = MaterialTheme.typography.titleMedium) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(previewColor)
+                        .border(1.dp, Color.White.copy(alpha = 0.5f), RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(hexOut.uppercase(), color = Color.White, fontWeight = FontWeight.Bold)
+                }
+                Text("Kırmızı: ${r.roundToInt()}", color = Color(0xFFFCA5A5), style = MaterialTheme.typography.labelSmall)
+                Slider(value = r, onValueChange = { r = it }, valueRange = 0f..255f, colors = SliderDefaults.colors(thumbColor = Color(0xFFEF4444), activeTrackColor = Color(0xFFEF4444)))
+                Text("Yeşil: ${g.roundToInt()}", color = Color(0xFF86EFAC), style = MaterialTheme.typography.labelSmall)
+                Slider(value = g, onValueChange = { g = it }, valueRange = 0f..255f, colors = SliderDefaults.colors(thumbColor = Color(0xFF22C55E), activeTrackColor = Color(0xFF22C55E)))
+                Text("Mavi: ${b.roundToInt()}", color = Color(0xFF93C5FD), style = MaterialTheme.typography.labelSmall)
+                Slider(value = b, onValueChange = { b = it }, valueRange = 0f..255f, colors = SliderDefaults.colors(thumbColor = Color(0xFF3B82F6), activeTrackColor = Color(0xFF3B82F6)))
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(hexOut) }) {
+                Text("UYGULA", color = ArenaGold, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("İPTAL", color = Color(0xFF94A3B8))
+            }
+        }
+    )
 }
 
 @Composable
@@ -449,17 +750,9 @@ private fun FullFieldRunnerRow(
             .fillMaxWidth()
             .testTag("field_row_${r.no}"),
         shape = RoundedCornerShape(12.dp),
-        borderAccent = when {
-            !elig.isUnlocked -> Color(0x3864748B)
-            isSelected -> ArenaGold
-            else -> FintechBorderColor
-        },
-        tintColor = when {
-            !elig.isUnlocked -> Color(0x550B1120)
-            isSelected -> Color(0xCC162547)
-            else -> Color(0x99081022)
-        },
-        onClick = { if (elig.isUnlocked) onSelect() }
+        borderAccent = if (isSelected) ArenaGold else FintechBorderColor,
+        tintColor = if (isSelected) Color(0xCC162547) else Color(0x99081022),
+        onClick = onSelect
     ) {
         Row(
             modifier = Modifier
@@ -499,25 +792,26 @@ private fun FullFieldRunnerRow(
                         fontWeight = FontWeight.Bold,
                         maxLines = 1
                     )
-                    if (!elig.isUnlocked) {
-                        Icon(Icons.Default.Lock, contentDescription = "Kilitli", tint = AmberWarn, modifier = Modifier.size(13.dp))
-                    }
                     if (isSelected) {
-                        GlassPill(text = "SEÇİLİ", color = ArenaGold)
+                        Icon(Icons.Default.CheckCircle, contentDescription = "Seçili", tint = ArenaGold, modifier = Modifier.size(14.dp))
                     }
                 }
+                val abilitiesTag = if (r.abilities.isNotEmpty()) {
+                    " • " + r.abilities.joinToString(" ") { "[${it.shortCode}]" }
+                } else ""
                 Text(
-                    text = "${r.jockeyName} • ${r.style.labelTr} • K${r.startBox} • ${r.weightKg?.roundToInt() ?: "-"}kg • Son6: ${r.last6Text.ifBlank { "-" }}",
+                    text = "${r.jockeyName} • ${r.style.labelTr} • K${r.startBox} • ${r.weightKg?.roundToInt() ?: "-"}kg • Son6: ${r.last6Text.ifBlank { "-" }}$abilitiesTag",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                     color = Color(0xFF94A3B8),
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                 )
             }
 
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 if (favRank != null) {
                     Text(
-                        text = if (favRank <= 3) "$favRank. Fav" else "$favRank. Sıra",
+                        text = "Bülten: $favRank. Sıra",
                         style = MaterialTheme.typography.labelSmall,
                         color = favColor,
                         fontWeight = FontWeight.ExtraBold
@@ -532,20 +826,20 @@ private fun FullFieldRunnerRow(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
-                IconButton(onClick = onToggleCompare, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onToggleCompare, modifier = Modifier.size(42.dp)) {
                     Icon(
                         Icons.Default.CompareArrows,
                         contentDescription = "Karşılaştır",
                         tint = if (isCompared) NeonCyan else Color(0xFF64748B),
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
-                IconButton(onClick = onOpenDetails, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onOpenDetails, modifier = Modifier.size(42.dp)) {
                     Icon(
                         Icons.Default.Info,
                         contentDescription = "Analiz",
                         tint = ArenaGold,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -585,17 +879,9 @@ private fun RunnerGlassCard(
             .fillMaxWidth()
             .testTag("runner_card_${r.no}"),
         shape = RoundedCornerShape(16.dp),
-        borderAccent = when {
-            !elig.isUnlocked -> Color(0x4464748B)
-            isSelected -> ArenaGold
-            else -> FintechBorderColor
-        },
-        tintColor = when {
-            !elig.isUnlocked -> Color(0x660B1120)
-            isSelected -> Color(0xCC162547)
-            else -> Color(0xAA0B1328)
-        },
-        onClick = { if (elig.isUnlocked) onSelect() }
+        borderAccent = if (isSelected) ArenaGold else FintechBorderColor,
+        tintColor = if (isSelected) Color(0xCC162547) else Color(0xAA0B1328),
+        onClick = onSelect
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -636,8 +922,8 @@ private fun RunnerGlassCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(r.name, style = MaterialTheme.typography.titleMedium, color = Color.White, fontWeight = FontWeight.Bold)
-                        if (!elig.isUnlocked) {
-                            Icon(Icons.Default.Lock, contentDescription = "Kilitli", tint = AmberWarn, modifier = Modifier.size(15.dp))
+                        if (isSelected) {
+                            Icon(Icons.Default.CheckCircle, contentDescription = "Seçili", tint = ArenaGold, modifier = Modifier.size(16.dp))
                         }
                     }
                     Text(
@@ -664,7 +950,7 @@ private fun RunnerGlassCard(
                             iconSize = 14.dp
                         )
                         GlassPill(
-                            text = if (favRank <= 3) "$favRank. FAVORİ" else "$favRank. SIRA",
+                            text = "Bülten: $favRank. Sıra",
                             color = favColor
                         )
                     }
@@ -680,8 +966,8 @@ private fun RunnerGlassCard(
             FintechSymmetricRow(
                 items = listOf(
                     FintechMetricItem(
-                        label = "SIRALAMA",
-                        value = favRank?.let { "$it. Fav" } ?: "-",
+                        label = "BÜLTEN SIRASI",
+                        value = favRank?.let { "Bülten: $it. Sıra" } ?: "-",
                         accentColor = favColor,
                         iconRes = R.drawable.ic_favori_crown,
                         subLabel = sc?.riskTier?.labelTr
@@ -720,41 +1006,65 @@ private fun RunnerGlassCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     GlassPill(text = r.style.labelTr, color = riskColor)
+                    r.abilities.forEach { ability ->
+                        GlassPill(text = "${ability.shortCode} • ${ability.labelTr}", color = ArenaGold)
+                    }
                     r.ekuriGroup?.let { eg ->
-                        GlassPill(text = "Eküri #$eg", color = ArenaGold)
+                        GlassPill(text = "Eküri #$eg", color = EmeraldOk)
                     }
                     if (r.tackCodes.isNotEmpty()) {
                         GlassPill(text = r.tackCodes.joinToString(" "), color = NeonCyan)
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    IconButton(onClick = onToggleCompare, modifier = Modifier.size(40.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    IconButton(onClick = onToggleCompare, modifier = Modifier.size(44.dp)) {
                         Icon(
                             Icons.Default.CompareArrows,
                             contentDescription = "Karşılaştır",
                             tint = if (isCompared) NeonCyan else Color(0xFF94A3B8),
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                     }
-                    IconButton(onClick = onOpenDetails, modifier = Modifier.size(40.dp)) {
+                    IconButton(onClick = onOpenDetails, modifier = Modifier.size(44.dp)) {
                         Icon(
                             Icons.Default.Info,
                             contentDescription = "14 Faktör Analizi",
                             tint = ArenaGold,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                 }
             }
-
-            if (!elig.isUnlocked && elig.lockReasonTr != null) {
-                Text(
-                    text = elig.lockReasonTr,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = AmberWarn
-                )
-            }
         }
+    }
+}
+
+@Composable
+private fun FilterChipPill(
+    text: String,
+    selected: Boolean,
+    accent: Color,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(20.dp))
+            .background(if (selected) accent.copy(alpha = 0.24f) else Color(0x770B1328))
+            .border(
+                1.dp,
+                if (selected) accent else FintechBorderColor,
+                RoundedCornerShape(20.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (selected) accent else Color(0xFFCBD5E1),
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+        )
     }
 }
 
@@ -817,8 +1127,8 @@ private fun RunnerAnalysisDialog(
                 FintechSymmetricRow(
                     items = listOf(
                         FintechMetricItem(
-                            label = "FAVORİ",
-                            value = "${sc?.favoriteRank ?: "-"}. Sıra",
+                            label = "BÜLTEN",
+                            value = sc?.favoriteRank?.let { "Bülten: $it. Sıra" } ?: "-",
                             accentColor = ArenaGold,
                             subLabel = sc?.riskTier?.labelTr
                         ),
@@ -836,6 +1146,36 @@ private fun RunnerAnalysisDialog(
                         )
                     )
                 )
+                if (runner.abilities.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0x55101D38))
+                            .border(1.dp, ArenaGold.copy(alpha = 0.30f), RoundedCornerShape(10.dp))
+                            .padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "TJK Yetenek Kartları • ${runner.style.labelTr}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ArenaGold,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = runner.style.descriptionTr,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFCBD5E1)
+                        )
+                        runner.abilities.forEach { ab ->
+                            Text(
+                                text = "• [${ab.shortCode}] ${ab.labelTr}: ${ab.descriptionTr}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NeonCyan
+                            )
+                        }
+                    }
+                }
                 sc?.let {
                     ScoringFactorBreakdownGrid(contributions = it.featureContributions)
                     Text(

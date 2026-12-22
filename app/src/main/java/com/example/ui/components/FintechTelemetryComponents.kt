@@ -41,6 +41,7 @@ import com.example.ui.theme.AmberWarn
 import com.example.ui.theme.ArenaGold
 import com.example.ui.theme.CrimsonDanger
 import com.example.ui.theme.EmeraldOk
+import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.NeonCyan
 import java.util.Locale
 import kotlin.math.abs
@@ -143,7 +144,8 @@ fun FintechSymmetricRow(
                 Text(
                     text = item.value,
                     style = TextStyle(
-                        fontSize = 14.sp,
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold,
                         fontFeatureSettings = "tnum",
                         color = item.accentColor

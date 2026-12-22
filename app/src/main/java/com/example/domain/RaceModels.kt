@@ -83,11 +83,44 @@ enum class RaceStyle(
     val midPaceBias: Float,
     val latePaceBias: Float
 ) {
-    KACAK("Kaçak", "Starttan itibaren liderliği zorlar", 1.045f, 1.008f, 0.965f),
-    ON_GRUP("Ön Grup", "Liderin hemen arkasında konumlanır", 1.022f, 1.006f, 0.985f),
-    ORTA("Orta Grup", "Dengeli tempo ile viraja kadar korur", 0.995f, 1.000f, 1.012f),
-    BEKLEME("Bekleme", "Enerjisini saklar, son 400m'de açılır", 0.965f, 0.988f, 1.040f),
-    SURATLI_KAPANIS("Süratli Kapanış", "Son düzlükte keskin sprint üretir", 0.950f, 0.980f, 1.055f)
+    KACAK("Kaçak", "Starttan itibaren sert çıkışla liderliği alır", 1.068f, 1.012f, 0.946f),
+    ON_GRUP("Ön Grup", "Liderin hemen arkasında baskılı konumlanır", 1.032f, 1.008f, 0.980f),
+    ORTA("Orta Grup", "Dengeli tempo ile viraja kadar korur", 0.994f, 1.000f, 1.014f),
+    BEKLEME("Bekleme", "İlk bölümde enerjiyi saklar, son 400m'de açılır", 0.948f, 0.982f, 1.054f),
+    SURATLI_KAPANIS("Süratli Kapanış", "Geride bekleyip son düzlükte keskin sprint atar", 0.930f, 0.974f, 1.072f)
+}
+
+enum class HorseAbility(
+    val labelTr: String,
+    val shortCode: String,
+    val descriptionTr: String
+) {
+    START_ROKETI("Start Roketi", "STR", "Başlangıç kapısından daha seri ve dengeli çıkış yapar."),
+    TEMPO_KORUYUCU("Tempo Koruyucu", "TMP", "Kendi stil bandında sürülürken D' enerjisini %16 daha ekonomik kullanır."),
+    BARIYER_USTASI("Bariyer Ustası", "BRY", "İç kulvar virajlarında merkezkaç hız kaybını azaltır."),
+    DENGE_UZMANI("Denge Uzmanı", "DNG", "Kulvar değiştirirken oluşan hız düşüşünü ve savrulmayı azaltır."),
+    SON_DUZLUK_PATLAMASI("Son Düzlük Roketi", "SDZ", "Son 350 metrede stil uyumu yüksekse ekstra sprint gücü açar."),
+    KAMCI_REAKSIYONU("Kamçı Reaksiyonu", "KMÇ", "Doğru zamanlı kamçı vuruşlarına daha kuvvetli ivmelenme verir."),
+    TRAFIK_YARICI("Trafik Yarıcı", "TRF", "Rakipler arasında sıkışma ve rüzgar direnci etkisini hafifletir.")
+}
+
+enum class DifficultyPreset(val labelTr: String, val descTr: String) {
+    RAHAT("Rahat", "Geniş stil/tempo bandı, düşük kulvar cezası, affedici rakipler"),
+    DENGELI("Dengeli", "Gerçekçi TJK temposu, taktik stil disiplini ve rekabetçi AI"),
+    SIM_PRO("Sim Pro", "Dar tempo bandı, sıkı stamina disiplini, üst seviye rakipler")
+}
+
+enum class AnnouncerPace(val labelTr: String, val rateOffset: Float) {
+    SAKIN("Sakin", -0.06f),
+    DENGELI("Canlı", 0.02f),
+    HEYECANLI("Coşkulu", 0.10f)
+}
+
+enum class LightingPreference(val labelTr: String) {
+    OTOMATIK("Koşu Saati (Oto)"),
+    DAY("Gündüz"),
+    SUNSET("Gün Batımı"),
+    NIGHT("Gece")
 }
 
 enum class ModelConfidence(val labelTr: String) {
@@ -144,6 +177,7 @@ data class Runner(
     val isScratched: Boolean, // KOSMAZ = true / Çıkarıldı
     val scratchReason: String?,
     val style: RaceStyle,
+    val abilities: List<HorseAbility> = emptyList(),
     val scoring: HorsePowerBreakdown? = null
 )
 

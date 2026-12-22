@@ -1,11 +1,21 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,15 +32,15 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Science
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Whatshot
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -38,9 +48,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -51,6 +66,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.domain.DataSourceStatus
 import com.example.domain.Hippodrome
@@ -58,19 +74,35 @@ import com.example.domain.LightingMode
 import com.example.domain.SurfaceType
 import com.example.domain.TrackCondition
 import com.example.ui.components.AudioHudControl
-import com.example.ui.components.FintechBorderColor
+import com.example.ui.components.ClayButton
+import com.example.ui.components.ClayCard
+import com.example.ui.components.ClayCircleBubble
 import com.example.ui.components.FintechMetricItem
 import com.example.ui.components.FintechSymmetricRow
 import com.example.ui.components.GlassCard
-import com.example.ui.components.GlassIconTile
 import com.example.ui.components.GlassPill
 import com.example.ui.components.GlassPrimaryButton
 import com.example.ui.components.ProvenanceBanner
+import com.example.ui.components.toWeatherDisplayLabel
 import com.example.ui.theme.ArenaGold
+import com.example.ui.theme.ClayCobalt
+import com.example.ui.theme.ClayCobaltDeep
+import com.example.ui.theme.ClayCoral
+import com.example.ui.theme.ClayCoralDeep
+import com.example.ui.theme.ClayLavender
+import com.example.ui.theme.ClayMint
+import com.example.ui.theme.ClayMintDeep
+import com.example.ui.theme.ClaySunnyGold
+import com.example.ui.theme.ClaySunnyOrange
+import com.example.ui.theme.ClaySurfaceBottom
+import com.example.ui.theme.ClaySurfaceTop
 import com.example.ui.theme.CrimsonDanger
 import com.example.ui.theme.EmeraldOk
+import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NightNavy
 import com.example.viewmodel.DerbiUiState
+import kotlinx.coroutines.launch
 
 @Composable
 fun LobbyScreen(
@@ -79,6 +111,7 @@ fun LobbyScreen(
     onToggleMute: () -> Unit,
     onVolumeChange: (Float) -> Unit,
     onSetLobbyPreview: (SurfaceType, TrackCondition, LightingMode) -> Unit,
+    onShowcaseHop: () -> Unit = {},
     onShiftDate: (Int) -> Unit,
     onRefreshProgram: () -> Unit,
     onActivateDemo: () -> Unit,
@@ -94,6 +127,18 @@ fun LobbyScreen(
         ((profile.xp - license.requiredXp).toFloat() / (nextLic.requiredXp - license.requiredXp)).coerceIn(0f, 1f)
     } else 1f
     val pendingQuests = profile.dailyQuests.count { it.progress >= it.target && !it.claimed }
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+
+    val heroPulse by rememberInfiniteTransition(label = "lobby_play_pulse").animateFloat(
+        initialValue = 1.0f,
+        targetValue = 1.022f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1250, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "play_cta_scale"
+    )
 
     Box(
         modifier = Modifier
@@ -103,270 +148,334 @@ fun LobbyScreen(
         contentAlignment = Alignment.TopCenter
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .widthIn(max = 640.dp)
                 .fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // 1) Clean App Bar: Brand Emblem + Clear Title + Sound & Settings
+            // 1) AAA Mobile Game Top HUD Bar: Crest + Jockey XP + PTS Gold Coin Counter + Audio + Settings
             item {
-                Row(
+                ClayCard(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    shape = RoundedCornerShape(24.dp),
+                    topColor = Color(0xCC112042),
+                    bottomColor = Color(0xDC081024),
+                    rimColor = Color.White.copy(alpha = 0.24f),
+                    shadowElevation = 8.dp
                 ) {
                     Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        GlassIconTile(
-                            iconRes = R.drawable.ic_horse_emblem,
-                            contentDescription = "TJK Derbi Arena Amblemi",
-                            tint = ArenaGold,
-                            containerColor = ArenaGold.copy(alpha = 0.16f),
-                            borderColor = ArenaGold.copy(alpha = 0.50f),
-                            size = 44.dp,
-                            iconSize = 24.dp
-                        )
-                        Column {
-                            Text(
-                                text = "TJK DERBİ ARENA",
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = ArenaGold,
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1
-                            )
-                            Text(
-                                text = "3B Gerçekçi At Yarışı Simülasyonu",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFFCBD5E1),
-                                maxLines = 1
-                            )
-                        }
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        AudioHudControl(
-                            isMuted = isMuted,
-                            masterVolume = state.settings.masterVolume,
-                            onToggleMute = onToggleMute,
-                            onVolumeChange = onVolumeChange
-                        )
-                        GlassCard(
-                            shape = RoundedCornerShape(12.dp),
-                            onClick = onOpenSettings,
-                            borderAccent = FintechBorderColor,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("settings_button")
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(9.dp)
                         ) {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Icon(Icons.Default.Settings, contentDescription = "Ayarlar", tint = Color(0xFFE2E8F0))
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 2) Hero Derby Banner + Jockey Summary + Primary Play CTA
-            item {
-                GlassCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("profile_card"),
-                    shape = RoundedCornerShape(20.dp),
-                    tintColor = Color(0xBD060D1E),
-                    borderAccent = ArenaGold.copy(alpha = 0.50f)
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(164.dp)
-                        ) {
-                            Image(
-                                painter = painterResource(R.drawable.img_lobby_hero_derby),
-                                contentDescription = "Gece Derbi Koşusu",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
                             Box(
                                 modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(
-                                        Brush.verticalGradient(
-                                            colors = listOf(
-                                                Color(0x22040814),
-                                                Color(0x66040814),
-                                                Color(0xEE060D1E)
-                                            )
-                                        )
-                                    )
-                            )
-
-                            // Top-right streak or live status pill
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                    .size(48.dp)
+                                    .shadow(8.dp, CircleShape, ambientColor = ClaySunnyOrange, spotColor = ClaySunnyOrange)
+                                    .clip(CircleShape)
+                                    .background(Brush.verticalGradient(listOf(ClaySunnyGold, ClaySunnyOrange)))
+                                    .border(2.dp, Color.White.copy(alpha = 0.78f), CircleShape),
+                                contentAlignment = Alignment.Center
                             ) {
-                                GlassPill(
-                                    text = "${license.titleTr} • Sv.${license.level}",
-                                    color = ArenaGold
+                                Image(
+                                    painter = painterResource(R.drawable.img_derbi_launch_logo_1796631273706),
+                                    contentDescription = "Derbi Arena Şampiyon Amblemi",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
                                 )
-                                if (profile.currentStreak > 0) {
-                                    GlassPill(
-                                        text = "${profile.currentStreak} Galibiyet Serisi",
-                                        color = EmeraldOk,
-                                        icon = {
-                                            Icon(Icons.Default.Whatshot, contentDescription = null, tint = EmeraldOk, modifier = Modifier.size(13.dp))
-                                        }
-                                    )
-                                }
                             }
-
-                            // Bottom-left Jockey Profile Strip over Hero Scrim
-                            Row(
-                                modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                                    Canvas(modifier = Modifier.fillMaxSize()) {
-                                        drawArc(
-                                            color = Color.White.copy(alpha = 0.16f),
-                                            startAngle = -90f,
-                                            sweepAngle = 360f,
-                                            useCenter = false,
-                                            style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round)
-                                        )
-                                        drawArc(
-                                            color = ArenaGold,
-                                            startAngle = -90f,
-                                            sweepAngle = 360f * xpProgress,
-                                            useCenter = false,
-                                            style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round)
-                                        )
-                                    }
-                                    Text(
-                                        text = "Sv${license.level}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = ArenaGold,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "DERBİ ARENA",
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.Black,
+                                        letterSpacing = 0.8.sp
+                                    ),
+                                    color = ClaySunnyGold,
+                                    maxLines = 1
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
                                     Text(
                                         text = state.settings.jockeyNickname,
-                                        style = MaterialTheme.typography.titleLarge,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
                                         color = Color.White,
-                                        fontWeight = FontWeight.ExtraBold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    Text(
-                                        text = "${profile.totalWins} Galibiyet / ${profile.totalRaces} Koşu • ${profile.pts} Puan",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color(0xFFCBD5E1),
-                                        maxLines = 1
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(ClayMint.copy(alpha = 0.22f))
+                                            .border(1.dp, ClayMint.copy(alpha = 0.55f), RoundedCornerShape(50))
+                                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                                    ) {
+                                        Text(
+                                            text = "Sv.${license.level}",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Black),
+                                            color = ClayMint,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                         }
 
-                        Column(
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            // Gold Coin / PTS HUD Counter Pill
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Brush.verticalGradient(listOf(Color(0xD92B2108), Color(0xEB141005))))
+                                    .border(1.3.dp, ClaySunnyGold.copy(alpha = 0.78f), RoundedCornerShape(50))
+                                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_game_coin_pts),
+                                        contentDescription = "Puan",
+                                        tint = Color.Unspecified,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "${profile.pts}",
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontFamily = JetBrainsMonoFamily,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = ClaySunnyGold
+                                    )
+                                }
+                            }
+
+                            AudioHudControl(
+                                isMuted = isMuted,
+                                masterVolume = state.settings.masterVolume,
+                                onToggleMute = onToggleMute,
+                                onVolumeChange = onVolumeChange
+                            )
+                            ClayCircleBubble(
+                                label = "Ayar",
+                                iconPainter = painterResource(R.drawable.ic_game_settings_gear),
+                                topColor = ClayCobalt,
+                                bottomColor = ClayCobaltDeep,
+                                iconTint = Color.Unspecified,
+                                size = 44.dp,
+                                onClick = onOpenSettings,
+                                testTag = "settings_button"
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 2) Open Borderless 3D Center Stage (Galloping Thoroughbred & Stadium right in open air!)
+            item {
+                val stageInteraction = remember { MutableInteractionSource() }
+                val stagePressed by stageInteraction.collectIsPressedAsState()
+                val stageScale by animateFloatAsState(
+                    targetValue = if (stagePressed) 0.985f else 1f,
+                    animationSpec = spring(dampingRatio = 0.45f, stiffness = 480f),
+                    label = "stage_tap"
+                )
+                val featuredHip = state.hippodromes.firstOrNull()
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(292.dp)
+                            .scale(stageScale)
+                            .clickable(
+                                interactionSource = stageInteraction,
+                                indication = null,
+                                onClick = onShowcaseHop
+                            )
+                            .testTag("profile_card")
+                    ) {
+                        // Top-left XP Dial & Top-right Interactive Tap Chip
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            GlassPrimaryButton(
-                                text = if (state.hippodromes.isNotEmpty()) {
-                                    "YARIŞA GİR (${state.hippodromes.size} Hipodrom Hazır)"
-                                } else {
-                                    "PROGRAMI İNCELE"
-                                },
-                                onClick = onEnterRacing,
-                                enabled = state.hippodromes.isNotEmpty(),
-                                modifier = Modifier.fillMaxWidth(),
-                                testTag = "enter_race_button"
-                            )
+                            GlassCard(
+                                shape = RoundedCornerShape(50),
+                                tintColor = ClaySurfaceTop.copy(alpha = 0.68f),
+                                borderAccent = ClayMint.copy(alpha = 0.62f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(modifier = Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+                                        Canvas(modifier = Modifier.fillMaxSize()) {
+                                            drawArc(
+                                                color = Color.White.copy(alpha = 0.22f),
+                                                startAngle = -90f,
+                                                sweepAngle = 360f,
+                                                useCenter = false,
+                                                style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                                            )
+                                            drawArc(
+                                                color = ClayMint,
+                                                startAngle = -90f,
+                                                sweepAngle = 360f * xpProgress,
+                                                useCenter = false,
+                                                style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                                            )
+                                        }
+                                        Text(
+                                            text = "${license.level}",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Black),
+                                            color = ClayMint
+                                        )
+                                    }
+                                    Text(
+                                        text = "${license.titleTr} • ${profile.totalWins}G/${profile.totalRaces}K",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                        color = Color.White
+                                    )
+                                }
+                            }
 
-                            // Clean 2-Button Quick Menu Row: Kariyer & Görevler | Ayarlar
+                            if (profile.currentStreak > 0) {
+                                GlassPill(
+                                    text = "${profile.currentStreak} Seri • Dokun ⚡",
+                                    color = ClaySunnyGold,
+                                    icon = {
+                                        Icon(Icons.Default.Whatshot, contentDescription = null, tint = ClaySunnyGold, modifier = Modifier.size(13.dp))
+                                    }
+                                )
+                            } else {
+                                GlassPill(
+                                    text = "Dokun & Şahlandır ⚡",
+                                    color = ClaySunnyGold,
+                                    icon = {
+                                        Icon(Icons.Default.TouchApp, contentDescription = null, tint = ClaySunnyGold, modifier = Modifier.size(13.dp))
+                                    }
+                                )
+                            }
+                        }
+
+                        // Bottom Floating Atmosphere Chips + Featured Arena Tag (no heavy box border!)
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .background(
+                                    Brush.verticalGradient(
+                                        0f to Color.Transparent,
+                                        0.35f to Color(0x44060D1E),
+                                        1f to Color(0xAE060D1E)
+                                    ),
+                                    shape = RoundedCornerShape(22.dp)
+                                )
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                GlassCard(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("career_button"),
-                                    shape = RoundedCornerShape(14.dp),
-                                    tintColor = Color(0x880B1428),
-                                    borderAccent = if (pendingQuests > 0) ArenaGold.copy(alpha = 0.65f) else FintechBorderColor,
-                                    onClick = onOpenCareer
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 11.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_game_live_signal),
+                                        contentDescription = null,
+                                        tint = Color.Unspecified,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = if (featuredHip != null) "${featuredHip.name} • ${state.lobbyShowcaseCond.toWeatherDisplayLabel()}" else "Hipodrom • ${state.lobbyShowcaseCond.toWeatherDisplayLabel()}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                        color = Color.White
+                                    )
+                                }
+                                Text(
+                                    text = if (state.programProvenance.source == DataSourceStatus.DEMO) "DEMO BÜLTEN" else "TJK BÜLTENİ",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.Black),
+                                    color = if (state.programProvenance.source == DataSourceStatus.DEMO) ClaySunnyGold else ClayMint
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val presets = listOf(
+                                    "Gece" to LightingMode.NIGHT,
+                                    "Gündüz" to LightingMode.DAY,
+                                    "Gün Batımı" to LightingMode.SUNSET
+                                )
+                                presets.forEach { (label, light) ->
+                                    val active = state.lobbyShowcaseLighting == light
+                                    ClayCard(
+                                        shape = RoundedCornerShape(50),
+                                        topColor = if (active) ClaySunnyGold else ClaySurfaceTop.copy(alpha = 0.78f),
+                                        bottomColor = if (active) ClaySunnyOrange else ClaySurfaceBottom.copy(alpha = 0.88f),
+                                        shadowElevation = if (active) 6.dp else 2.dp,
+                                        onClick = { onSetLobbyPreview(state.lobbyShowcaseSurface, state.lobbyShowcaseCond, light) }
                                     ) {
-                                        Icon(
-                                            Icons.Default.EmojiEvents,
-                                            contentDescription = "Kariyer",
-                                            tint = ArenaGold,
-                                            modifier = Modifier.size(20.dp)
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                            color = if (active) NightNavy else Color.White,
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
                                         )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text("Kariyer & Ödüller", style = MaterialTheme.typography.labelLarge, color = Color.White, fontWeight = FontWeight.Bold)
-                                            Text(
-                                                text = if (pendingQuests > 0) "$pendingQuests ödül hazır!" else "${profile.pts} PTS • Rozetler",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (pendingQuests > 0) ArenaGold else Color(0xFF94A3B8)
-                                            )
-                                        }
                                     }
                                 }
-
-                                GlassCard(
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(14.dp),
-                                    tintColor = Color(0x880B1428),
-                                    borderAccent = FintechBorderColor,
-                                    onClick = onOpenSettings
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 11.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                val surfacePresets = listOf(
+                                    "Çim" to SurfaceType.CIM,
+                                    "Kum" to SurfaceType.KUM,
+                                    "Sentetik" to SurfaceType.SENTETIK
+                                )
+                                surfacePresets.forEach { (label, surf) ->
+                                    val active = state.lobbyShowcaseSurface == surf
+                                    ClayCard(
+                                        shape = RoundedCornerShape(50),
+                                        topColor = if (active) ClayMint else ClaySurfaceTop.copy(alpha = 0.72f),
+                                        bottomColor = if (active) ClayMintDeep else ClaySurfaceBottom.copy(alpha = 0.82f),
+                                        shadowElevation = if (active) 6.dp else 2.dp,
+                                        onClick = { onSetLobbyPreview(surf, state.lobbyShowcaseCond, state.lobbyShowcaseLighting) }
                                     ) {
-                                        Icon(
-                                            Icons.Default.Settings,
-                                            contentDescription = "Ayarlar",
-                                            tint = NeonCyan,
-                                            modifier = Modifier.size(20.dp)
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                            color = if (active) NightNavy else Color(0xFFE2E8F0),
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                         )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text("Ses & Kontroller", style = MaterialTheme.typography.labelLarge, color = Color.White, fontWeight = FontWeight.Bold)
-                                            Text(
-                                                text = "Spiker, Kalite & Sesler",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = Color(0xFF94A3B8)
-                                            )
-                                        }
                                     }
                                 }
                             }
@@ -375,7 +484,109 @@ fun LobbyScreen(
                 }
             }
 
-            // 3) Clean Race Program Header + Date Picker
+            // 3) Single-Hand Thumb Zone: Animated Cushion "KOŞ!" CTA + Multi-Color Clay Game Bubbles
+            item {
+                ClayCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(30.dp),
+                    topColor = ClaySurfaceTop.copy(alpha = 0.90f),
+                    bottomColor = ClaySurfaceBottom.copy(alpha = 0.95f),
+                    shadowElevation = 14.dp
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        ClayButton(
+                            text = if (state.hippodromes.isNotEmpty()) "KOŞ!" else "PROGRAM YÜKLENİYOR",
+                            subtitle = if (state.hippodromes.isNotEmpty()) {
+                                "${state.hippodromes.size} Hipodrom Hazır • Start Kapısına Geç"
+                            } else {
+                                "TJK Programı İnceleniyor"
+                            },
+                            onClick = onEnterRacing,
+                            enabled = state.hippodromes.isNotEmpty(),
+                            leadingIcon = {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_game_play_flag),
+                                    contentDescription = null,
+                                    tint = Color.Unspecified,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .scale(if (state.hippodromes.isNotEmpty()) heroPulse else 1f),
+                            testTag = "enter_race_button"
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            ClayCircleBubble(
+                                label = "Kariyer",
+                                iconPainter = painterResource(R.drawable.ic_game_trophy),
+                                topColor = ClaySunnyGold,
+                                bottomColor = ClaySunnyOrange,
+                                iconTint = Color.Unspecified,
+                                badgeText = if (pendingQuests > 0) "$pendingQuests" else null,
+                                onClick = onOpenCareer,
+                                testTag = "career_button"
+                            )
+                            ClayCircleBubble(
+                                label = "Antrenman",
+                                iconPainter = painterResource(R.drawable.ic_game_jockey_crest),
+                                topColor = ClayMint,
+                                bottomColor = ClayMintDeep,
+                                iconTint = Color.Unspecified,
+                                onClick = {
+                                    onShowcaseHop()
+                                    val firstHip = state.hippodromes.firstOrNull()
+                                    if (firstHip != null) {
+                                        onSelectHippodromeDirect(firstHip)
+                                    } else {
+                                        onEnterRacing()
+                                    }
+                                },
+                                testTag = "quick_training_bubble"
+                            )
+                            ClayCircleBubble(
+                                label = "Program",
+                                iconPainter = painterResource(R.drawable.ic_game_stadium),
+                                topColor = ClayCobalt,
+                                bottomColor = ClayCobaltDeep,
+                                iconTint = Color.Unspecified,
+                                badgeText = if (state.hippodromes.isNotEmpty()) "${state.hippodromes.size}" else null,
+                                onClick = {
+                                    coroutineScope.launch { listState.animateScrollToItem(3) }
+                                },
+                                testTag = "scroll_program_bubble"
+                            )
+                            ClayCircleBubble(
+                                label = if (state.programProvenance.source == DataSourceStatus.DEMO) "Canlı TJK" else "Demo Aç",
+                                iconPainter = painterResource(R.drawable.ic_game_live_signal),
+                                topColor = ClayCoral,
+                                bottomColor = ClayCoralDeep,
+                                iconTint = Color.Unspecified,
+                                onClick = {
+                                    if (state.programProvenance.source == DataSourceStatus.DEMO) {
+                                        onRefreshProgram()
+                                    } else {
+                                        onActivateDemo()
+                                    }
+                                },
+                                testTag = "toggle_demo_bubble"
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 4) Daily TJK Program Header + Date Picker
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
@@ -383,32 +594,31 @@ fun LobbyScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "GÜNÜN YARIŞ PROGRAMI",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.White,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        if (state.programProvenance.source != DataSourceStatus.DEMO && state.hippodromes.isNotEmpty()) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .border(1.dp, NeonCyan.copy(alpha = 0.40f), RoundedCornerShape(10.dp))
-                                    .clickable(onClick = onActivateDemo)
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Default.Science, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(14.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Demo Program", style = MaterialTheme.typography.labelSmall, color = NeonCyan)
-                            }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_game_stadium),
+                                contentDescription = null,
+                                tint = Color.Unspecified,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                text = "GÜNÜN YARIŞ PROGRAMI",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Black),
+                                color = Color.White
+                            )
                         }
+                        GlassPill(
+                            text = "${state.hippodromes.size} Pist",
+                            color = ClayLavender
+                        )
                     }
 
-                    GlassCard(
+                    ClayCard(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        borderAccent = FintechBorderColor
+                        shape = RoundedCornerShape(22.dp)
                     ) {
                         Row(
                             modifier = Modifier
@@ -427,13 +637,13 @@ fun LobbyScreen(
                                 Text(
                                     text = state.programDateIso,
                                     style = MaterialTheme.typography.titleMedium,
-                                    color = ArenaGold,
-                                    fontWeight = FontWeight.Bold
+                                    color = ClaySunnyGold,
+                                    fontWeight = FontWeight.Black
                                 )
                                 Text(
                                     text = "Türkiye Saati Programı",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFF94A3B8)
+                                    color = Color(0xFFCBD5E1)
                                 )
                             }
                             Row {
@@ -447,7 +657,7 @@ fun LobbyScreen(
                                     onClick = onRefreshProgram,
                                     modifier = Modifier.testTag("refresh_program_button")
                                 ) {
-                                    Icon(Icons.Default.Refresh, contentDescription = "Programı yenile", tint = NeonCyan)
+                                    Icon(Icons.Default.Refresh, contentDescription = "Programı yenile", tint = ClayMint)
                                 }
                             }
                         }
@@ -457,10 +667,10 @@ fun LobbyScreen(
                 }
             }
 
-            // 4) Hippodrome Cards (clean, scannable rows)
+            // 5) Hippodrome Cards (puffy Claymorphic rows with stadium emblems)
             if (state.isLoadingProgram) {
                 item {
-                    GlassCard(modifier = Modifier.fillMaxWidth(), borderAccent = FintechBorderColor) {
+                    ClayCard(modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -468,7 +678,7 @@ fun LobbyScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.Center
                         ) {
-                            CircularProgressIndicator(color = ArenaGold, modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                            CircularProgressIndicator(color = ClaySunnyGold, modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
                             Spacer(Modifier.width(12.dp))
                             Text("Yarış programı yükleniyor...", style = MaterialTheme.typography.bodyMedium, color = Color.White)
                         }
@@ -476,9 +686,9 @@ fun LobbyScreen(
                 }
             } else if (state.programErrorTr != null || state.hippodromes.isEmpty()) {
                 item {
-                    GlassCard(
+                    ClayCard(
                         modifier = Modifier.fillMaxWidth(),
-                        borderAccent = CrimsonDanger.copy(alpha = 0.55f)
+                        rimColor = CrimsonDanger.copy(alpha = 0.65f)
                     ) {
                         Column(
                             modifier = Modifier.padding(16.dp),
@@ -511,13 +721,13 @@ fun LobbyScreen(
             } else {
                 items(state.hippodromes.size) { idx ->
                     val hip = state.hippodromes[idx]
-                    val accent = if (hip.isNightRace) NeonCyan else ArenaGold
-                    GlassCard(
+                    val accent = if (hip.isNightRace) ClayCobalt else ClaySunnyGold
+                    ClayCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("lobby_hippodrome_${hip.key}"),
-                        shape = RoundedCornerShape(16.dp),
-                        borderAccent = accent.copy(alpha = 0.35f),
+                        shape = RoundedCornerShape(22.dp),
+                        rimColor = accent.copy(alpha = 0.55f),
                         onClick = { onSelectHippodromeDirect(hip) }
                     ) {
                         Row(
@@ -527,20 +737,27 @@ fun LobbyScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            GlassIconTile(
-                                iconRes = R.drawable.ic_finish_flags,
-                                tint = accent,
-                                containerColor = accent.copy(alpha = 0.14f),
-                                borderColor = accent.copy(alpha = 0.42f),
-                                size = 42.dp,
-                                iconSize = 20.dp
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(accent.copy(alpha = 0.22f))
+                                    .border(1.2.dp, accent.copy(alpha = 0.60f), RoundedCornerShape(14.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_game_stadium),
+                                    contentDescription = hip.name,
+                                    tint = Color.Unspecified,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(hip.name, style = MaterialTheme.typography.titleMedium, color = Color.White, fontWeight = FontWeight.Bold)
+                                Text(hip.name, style = MaterialTheme.typography.titleMedium, color = Color.White, fontWeight = FontWeight.ExtraBold)
                                 Text(
                                     text = "${hip.city} • İlk Koşu: ${hip.firstRaceTime.ifBlank { "--:--" }} • ${if (hip.raceCount > 0) "${hip.raceCount} Koşu" else "Aktif"}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFF94A3B8)
+                                    color = Color(0xFFCBD5E1)
                                 )
                             }
                             GlassPill(
@@ -553,13 +770,12 @@ fun LobbyScreen(
                 }
             }
 
-            // 5) Compact Last Race Summary (when available)
+            // 6) Compact Last Race Summary
             profile.lastRaceSummary?.let { last ->
                 item {
-                    GlassCard(
+                    ClayCard(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        borderAccent = FintechBorderColor
+                        shape = RoundedCornerShape(22.dp)
                     ) {
                         Column(
                             modifier = Modifier
@@ -567,7 +783,18 @@ fun LobbyScreen(
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("SON KOŞU ÖZETİ • ${last.raceName}", style = MaterialTheme.typography.labelLarge, color = ArenaGold, fontWeight = FontWeight.Bold)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_game_trophy),
+                                    contentDescription = null,
+                                    tint = Color.Unspecified,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text("SON KOŞU ÖZETİ • ${last.raceName}", style = MaterialTheme.typography.labelLarge, color = ArenaGold, fontWeight = FontWeight.Black)
+                            }
                             FintechSymmetricRow(
                                 items = listOf(
                                     FintechMetricItem("SAFKAN", last.horseName, ArenaGold),
@@ -582,67 +809,12 @@ fun LobbyScreen(
                 }
             }
 
-            // 6) Compact 3D Background Atmosphere Selector tucked unobtrusively at bottom
-            item {
-                GlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    tintColor = Color(0x8A071022),
-                    borderAccent = FintechBorderColor
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "3B Arka Plan Pist Atmosferi",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color(0xFFCBD5E1),
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            val presets = listOf(
-                                Triple("Gece Çim", SurfaceType.CIM, TrackCondition.IYI) to LightingMode.NIGHT,
-                                Triple("Gündüz Çim", SurfaceType.CIM, TrackCondition.IYI) to LightingMode.DAY,
-                                Triple("Yağmurlu Kum", SurfaceType.KUM, TrackCondition.AGIR) to LightingMode.SUNSET,
-                                Triple("Gece Sentetik", SurfaceType.SENTETIK, TrackCondition.NEMLI) to LightingMode.NIGHT
-                            )
-                            presets.forEach { (triple, light) ->
-                                val (label, surf, cond) = triple
-                                val active = state.lobbyShowcaseSurface == surf &&
-                                    state.lobbyShowcaseCond == cond &&
-                                    state.lobbyShowcaseLighting == light
-                                GlassCard(
-                                    shape = RoundedCornerShape(10.dp),
-                                    tintColor = if (active) ArenaGold.copy(alpha = 0.22f) else Color(0x660B1326),
-                                    borderAccent = if (active) ArenaGold else FintechBorderColor,
-                                    onClick = { onSetLobbyPreview(surf, cond, light) }
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (active) ArenaGold else Color(0xFFE2E8F0),
-                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
             item {
                 Text(
                     text = "Derbi Arena, gerçek para veya bahis içermeyen bir at yarışı simülasyonu oyunudur.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                    modifier = Modifier.padding(bottom = 10.dp)
+                    modifier = Modifier.padding(bottom = 12.dp)
                 )
             }
         }

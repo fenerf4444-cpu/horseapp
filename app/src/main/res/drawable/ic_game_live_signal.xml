@@ -1,0 +1,22 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="32dp"
+    android:height="32dp"
+    android:viewportWidth="32"
+    android:viewportHeight="32">
+    <!-- Outer Broadcast Ring -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.30"
+        android:pathData="M16,3.5 C22.9,3.5 28.5,9.1 28.5,16 C28.5,22.9 22.9,28.5 16,28.5 C9.1,28.5 3.5,22.9 3.5,16 C3.5,9.1 9.1,3.5 16,3.5 Z M16,6.4 C10.7,6.4 6.4,10.7 6.4,16 C6.4,21.3 10.7,25.6 16,25.6 C21.3,25.6 25.6,21.3 25.6,16 C25.6,10.7 21.3,6.4 16,6.4 Z" />
+    <!-- Middle Emerald Signal Ring -->
+    <path
+        android:fillColor="#34F5B1"
+        android:pathData="M16,7.6 C20.6,7.6 24.4,11.4 24.4,16 C24.4,20.6 20.6,24.4 16,24.4 C11.4,24.4 7.6,20.6 7.6,16 C7.6,11.4 11.4,7.6 16,7.6 Z M16,10.2 C12.8,10.2 10.2,12.8 10.2,16 C10.2,19.2 12.8,21.8 16,21.8 C19.2,21.8 21.8,19.2 21.8,16 C21.8,12.8 19.2,10.2 16,10.2 Z" />
+    <!-- Bright Gold Live Core -->
+    <path
+        android:fillColor="#FCD34D"
+        android:pathData="M16,11.6 A4.4,4.4 0 1,1 15.99,11.6 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M14.7,13.4 A1.4,1.4 0 1,1 14.69,13.4 Z" />
+</vector>

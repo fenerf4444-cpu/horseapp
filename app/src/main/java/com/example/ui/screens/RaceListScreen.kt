@@ -119,10 +119,9 @@ fun RaceListScreen(
 
                     items(hip.races.size) { idx ->
                         val race = hip.races[idx]
-                        val elig = CareerEngine.computeEligibility(race, license)
-                        val unlockedCount = elig.count { it.isUnlocked }
                         val activeCount = race.activeRunners.size
                         val scratchedCount = race.runners.size - activeCount
+                        val topFav = race.activeRunners.minByOrNull { it.scoring?.favoriteRank ?: Int.MAX_VALUE }
 
                         GlassCard(
                             modifier = Modifier
@@ -192,14 +191,14 @@ fun RaceListScreen(
                                             value = "$activeCount At",
                                             accentColor = EmeraldOk,
                                             iconRes = R.drawable.ic_horse_emblem,
-                                            subLabel = if (scratchedCount > 0) "$scratchedCount Koşmaz" else "Tam Kadro"
+                                            subLabel = if (scratchedCount > 0) "$scratchedCount Koşmaz" else "Tümü Açık"
                                         ),
                                         FintechMetricItem(
-                                            label = "AÇIK BİNEK",
-                                            value = "$unlockedCount/$activeCount",
-                                            accentColor = if (unlockedCount > 0) ArenaGold else CrimsonDanger,
+                                            label = "1. FAVORİ",
+                                            value = topFav?.let { "#${it.no} ${it.name.take(9)}" } ?: "Açık",
+                                            accentColor = ArenaGold,
                                             iconRes = R.drawable.ic_favori_crown,
-                                            subLabel = if (unlockedCount > 0) "Seçime Hazır" else "Lisans Sınırı"
+                                            subLabel = topFav?.scoring?.let { "Bülten: ${it.favoriteRank}. Sıra • %${(it.finalProbability * 100).toInt()}" } ?: "Seçime Hazır"
                                         )
                                     ),
                                     cellPaddingVertical = 7.dp

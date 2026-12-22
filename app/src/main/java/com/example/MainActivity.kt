@@ -15,7 +15,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -29,6 +31,7 @@ import com.example.domain.SurfaceType
 import com.example.domain.TrackCondition
 import com.example.ui.arena.Arena3DWebView
 import com.example.ui.arena.ArenaCameraMode
+import com.example.ui.components.ClayLaunchSplashOverlay
 import com.example.ui.components.LocalHazeState
 import com.example.ui.screens.CareerScreen
 import com.example.ui.screens.HippodromeSelectScreen
@@ -45,6 +48,7 @@ import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withTimeoutOrNull
 
 object DerbiRoutes {
     const val LOBBY = "lobby"
@@ -64,6 +68,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -93,44 +98,91 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
-        // Safely pause active race simulation and speech when app enters background
+        // Safely pause active race simulation, release held inputs, and stop speech when app enters background
+        viewModel.resetRaceInputs()
         if (viewModel.uiState.value.liveSnapshot?.isFinished == false) {
             viewModel.setRacePaused(true)
             viewModel.soundEngine.stopSpeech()
         }
         viewModel.soundEngine.stopRaceAudioLoops()
+        viewModel.soundEngine.pauseMenuMusic()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshMenuMusicOnResume()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         val snap = viewModel.uiState.value.liveSnapshot
+        val isInitialPress = (event?.repeatCount ?: 0) == 0
         if (snap != null && !snap.isFinished && !viewModel.uiState.value.isRacePaused) {
             when (keyCode) {
-                KeyEvent.KEYCODE_W, KeyEvent.KEYCODE_SPACE -> {
+                KeyEvent.KEYCODE_W, KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_DPAD_UP -> {
                     viewModel.setAccelerating(true)
                     return true
                 }
-                KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_SHIFT_RIGHT -> {
-                    viewModel.triggerWhip()
+                KeyEvent.KEYCODE_S, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    viewModel.setReinsHeld(true)
                     return true
                 }
+                // +1 shifts lateralN outward (screen LEFT); -1 shifts lateralN inward toward rail (screen RIGHT)
                 KeyEvent.KEYCODE_A, KeyEvent.KEYCODE_DPAD_LEFT -> {
-                    viewModel.shiftLane(-1)
+                    if (isInitialPress) viewModel.shiftLane(1)
+                    viewModel.setSteerHold(1)
                     return true
                 }
                 KeyEvent.KEYCODE_D, KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    viewModel.shiftLane(1)
+                    if (isInitialPress) viewModel.shiftLane(-1)
+                    viewModel.setSteerHold(-1)
+                    return true
+                }
+                KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_SHIFT_RIGHT, KeyEvent.KEYCODE_F -> {
+                    if (isInitialPress) viewModel.triggerWhip(1.0f)
+                    return true
+                }
+                KeyEvent.KEYCODE_E, KeyEvent.KEYCODE_R, KeyEvent.KEYCODE_ENTER -> {
+                    if (isInitialPress) viewModel.triggerRhythmTap()
+                    return true
+                }
+                KeyEvent.KEYCODE_Q -> {
+                    if (isInitialPress) viewModel.tapReinsRhythm()
+                    return true
+                }
+                KeyEvent.KEYCODE_1 -> {
+                    if (isInitialPress) viewModel.setCameraMode(ArenaCameraMode.CHASE)
+                    return true
+                }
+                KeyEvent.KEYCODE_2 -> {
+                    if (isInitialPress) viewModel.setCameraMode(ArenaCameraMode.JOCKEY_FPV)
+                    return true
+                }
+                KeyEvent.KEYCODE_3 -> {
+                    if (isInitialPress) viewModel.setCameraMode(ArenaCameraMode.CHASE_WIDE)
+                    return true
+                }
+                KeyEvent.KEYCODE_4 -> {
+                    if (isInitialPress) viewModel.setCameraMode(ArenaCameraMode.TV_BROADCAST)
+                    return true
+                }
+                KeyEvent.KEYCODE_5 -> {
+                    if (isInitialPress) viewModel.setCameraMode(ArenaCameraMode.HELICAM)
+                    return true
+                }
+                KeyEvent.KEYCODE_6 -> {
+                    if (isInitialPress) viewModel.setCameraMode(ArenaCameraMode.ORBIT_360)
                     return true
                 }
                 KeyEvent.KEYCODE_T -> {
-                    viewModel.toggleTuneOverlay()
+                    if (isInitialPress) viewModel.toggleTuneOverlay()
                     return true
                 }
                 KeyEvent.KEYCODE_C -> {
-                    viewModel.cycleCameraMode()
+                    if (isInitialPress) viewModel.cycleCameraMode()
                     return true
                 }
                 KeyEvent.KEYCODE_ESCAPE -> {
-                    viewModel.setRacePaused(true)
+                    if (isInitialPress) viewModel.setRacePaused(true)
                     return true
                 }
             }
@@ -139,9 +191,20 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_W || keyCode == KeyEvent.KEYCODE_SPACE) {
-            viewModel.setAccelerating(false)
-            return true
+        when (keyCode) {
+            KeyEvent.KEYCODE_W, KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_DPAD_UP -> {
+                viewModel.setAccelerating(false)
+                return true
+            }
+            KeyEvent.KEYCODE_S, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                viewModel.setReinsHeld(false)
+                return true
+            }
+            KeyEvent.KEYCODE_A, KeyEvent.KEYCODE_DPAD_LEFT,
+            KeyEvent.KEYCODE_D, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                viewModel.setSteerHold(0)
+                return true
+            }
         }
         return super.onKeyUp(keyCode, event)
     }
@@ -161,15 +224,18 @@ private fun DerbiAppRoot(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: DerbiRoutes.LOBBY
     val hazeState = rememberHazeState()
+    var showLaunchSplash by rememberSaveable { mutableStateOf(true) }
 
-    // Ambient 3D motion phase for lobby & showcase camera orbit
+    // Ambient 3D motion phase for lobby & showcase camera orbit (paused during live race/results to save frame budget)
     var ambientPhase by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(state.settings.reducedMotion) {
-        while (isActive) {
+    val ambientOrbitActive = !showLaunchSplash &&
+        currentRoute != DerbiRoutes.LIVE_RACE &&
+        currentRoute != DerbiRoutes.RESULTS &&
+        !state.settings.reducedMotion
+    LaunchedEffect(ambientOrbitActive) {
+        while (isActive && ambientOrbitActive) {
             delay(33L)
-            if (!state.settings.reducedMotion) {
-                ambientPhase += 0.033f
-            }
+            ambientPhase += 0.033f
         }
     }
 
@@ -180,11 +246,27 @@ private fun DerbiAppRoot(
         onDispose { onKeepScreenOnChanged(false) }
     }
 
-    // Navigate automatically to Results after post-race horse close-up cool-down completes
+    // Control menu music across routes & audio settings
+    LaunchedEffect(
+        currentRoute,
+        state.settings.menuMusicEnabled,
+        state.settings.menuMusicVolume,
+        isMuted
+    ) {
+        val inRaceActive = currentRoute == DerbiRoutes.START_GATE || currentRoute == DerbiRoutes.LIVE_RACE
+        viewModel.onRouteChanged(inRaceActive)
+    }
+
+    // Navigate automatically to Results after post-race horse close-up cool-down & closing broadcaster verdict finish cleanly
     val snap = state.liveSnapshot
     LaunchedEffect(snap?.isFinished, currentRoute) {
         if (currentRoute == DerbiRoutes.LIVE_RACE && snap?.isFinished == true) {
-            delay(320L)
+            withTimeoutOrNull(4200L) {
+                while (viewModel.soundEngine.isAnnouncerBusy.value) {
+                    delay(120L)
+                }
+            }
+            delay(450L)
             navController.navigate(DerbiRoutes.RESULTS) {
                 popUpTo(DerbiRoutes.LIVE_RACE) { inclusive = true }
             }
@@ -209,7 +291,7 @@ private fun DerbiAppRoot(
         state.lobbyShowcaseSurface
     }
     val activeCond = if (inRaceContext) {
-        state.selectedRace?.trackCondition ?: state.lobbyShowcaseCond
+        snap?.trackCondition ?: state.selectedRace?.trackCondition ?: state.lobbyShowcaseCond
     } else {
         state.lobbyShowcaseCond
     }
@@ -231,11 +313,19 @@ private fun DerbiAppRoot(
                 ambientPhase = ambientPhase,
                 lowQuality = state.settings.lowQuality3D,
                 reducedMotion = state.settings.reducedMotion,
+                cinematicFinishCam = state.settings.cinematicFinishCam,
                 collisionPulseTick = state.lastCollisionPulseTick,
                 whipPulseTick = state.lastWhipPulseTick,
+                showcaseHopTick = state.lobbyShowcaseHopTick,
                 previewRace = if (inRaceContext) state.selectedRace else null,
                 previewPlayerId = state.mountSelection?.selectedMount?.runner?.compoundId,
                 previewTrackProfile = if (inRaceContext) state.selectedHippodrome?.profile else null,
+                customCoatHex = state.settings.customCoatHex,
+                customSilkHex = state.settings.customSilkHex,
+                orbitYawRad = state.orbitYawRad,
+                orbitPitchRad = state.orbitPitchRad,
+                orbitDistanceM = state.orbitDistanceM,
+                orbitAutoRotate = state.orbitAutoRotate,
                 modifier = Modifier
                     .fillMaxSize()
                     .hazeSource(state = hazeState)
@@ -253,6 +343,7 @@ private fun DerbiAppRoot(
                         onToggleMute = viewModel::toggleMute,
                         onVolumeChange = { vol -> viewModel.updateSettings { it.copy(masterVolume = vol) } },
                         onSetLobbyPreview = viewModel::setLobbyPreview,
+                        onShowcaseHop = viewModel::triggerLobbyHop,
                         onShiftDate = viewModel::shiftProgramDate,
                         onRefreshProgram = { viewModel.loadDailyProgram(forceRefresh = true) },
                         onActivateDemo = viewModel::activateDemoMode,
@@ -298,6 +389,8 @@ private fun DerbiAppRoot(
                         onSelectMount = viewModel::selectMount,
                         onToggleCompare = viewModel::toggleCompareRunner,
                         onSelectControlMode = viewModel::setControlMode,
+                        onUpdateCustomCoatHex = { hex -> viewModel.updateSettings { it.copy(customCoatHex = hex) } },
+                        onUpdateCustomSilkHex = { hex -> viewModel.updateSettings { it.copy(customSilkHex = hex) } },
                         onStartRace = { navController.navigate(DerbiRoutes.START_GATE) }
                     )
                 }
@@ -305,7 +398,14 @@ private fun DerbiAppRoot(
                 composable(DerbiRoutes.START_GATE) {
                     StartGateScreen(
                         state = state,
-                        onEnterGate = { viewModel.soundEngine.playCallToPost() },
+                        onEnterGate = {
+                            viewModel.soundEngine.playCallToPost()
+                            viewModel.prepareStartGateAiAudio()
+                        },
+                        onCancelGate = {
+                            viewModel.cancelStartGate()
+                            navController.popBackStack()
+                        },
                         onGateReleased = { reaction ->
                             viewModel.startSimulation(startReactionScore = reaction, replayMode = false)
                             navController.navigate(DerbiRoutes.LIVE_RACE) {
@@ -321,19 +421,25 @@ private fun DerbiAppRoot(
                         subtitleText = subtitleText,
                         isMuted = isMuted,
                         onToggleMute = viewModel::toggleMute,
-                        onVolumeChange = { vol -> viewModel.updateSettings { it.copy(masterVolume = vol) } },
-                        onSetAccelerating = viewModel::setAccelerating,
-                        onShiftLane = viewModel::shiftLane,
-                        onShiftLaneAnalog = viewModel::shiftLaneAnalog,
+                        onSetSteerInput = viewModel::setSteerInput,
+                        onSetRideThrottle = viewModel::setRideThrottle,
+                        onTapReinsRhythm = viewModel::tapReinsRhythm,
                         onTriggerWhip = viewModel::triggerWhip,
+                        onTempoThresholdHaptic = viewModel::onTempoThresholdHaptic,
+                        onResetInputs = viewModel::resetRaceInputs,
                         onSwitchMode = viewModel::setControlMode,
                         onCycleCamera = viewModel::cycleCameraMode,
+                        onSelectCamera = viewModel::setCameraMode,
+                        onAdjustOrbit = viewModel::adjustOrbit360,
+                        onAdjustOrbitZoom = viewModel::adjustOrbitZoom,
+                        onSetOrbitPreset = viewModel::setOrbitPreset,
+                        onToggleOrbitAutoRotate = viewModel::toggleOrbitAutoRotate,
                         onToggleTuneOverlay = viewModel::toggleTuneOverlay,
                         onUpdateTuning = viewModel::updateTuning,
                         onPauseChanged = viewModel::setRacePaused,
                         onAbandonRace = {
-                            viewModel.stopRace()
                             navController.popBackStack(DerbiRoutes.RACES, inclusive = false)
+                            viewModel.stopRace()
                         }
                     )
                 }
@@ -341,6 +447,7 @@ private fun DerbiAppRoot(
                 composable(DerbiRoutes.RESULTS) {
                     ResultsScreen(
                         state = state,
+                        onPlayAiVerdict = viewModel::playAiVerdictClip,
                         onReplayRace = {
                             viewModel.startSimulation(startReactionScore = 0.85f, replayMode = true, finalStretchOnly = false)
                             navController.navigate(DerbiRoutes.LIVE_RACE) {
@@ -354,12 +461,12 @@ private fun DerbiAppRoot(
                             }
                         },
                         onBackToRaces = {
-                            viewModel.stopRace()
                             navController.popBackStack(DerbiRoutes.RACES, inclusive = false)
+                            viewModel.stopRace()
                         },
                         onBackToLobby = {
-                            viewModel.stopRace()
                             navController.popBackStack(DerbiRoutes.LOBBY, inclusive = false)
+                            viewModel.stopRace()
                         }
                     )
                 }
@@ -382,10 +489,16 @@ private fun DerbiAppRoot(
                         loadedAudioSummary = loadedAudioSummary,
                         onBack = { navController.popBackStack() },
                         onUpdateSettings = viewModel::updateSettings,
+                        onResetDefaults = viewModel::resetSettingsToDefaults,
                         onRunPhysicsTests = viewModel::runHeadlessPhysicsTests
                     )
                 }
             }
+
+            ClayLaunchSplashOverlay(
+                visible = showLaunchSplash,
+                onDismiss = { showLaunchSplash = false }
+            )
         }
     }
 }

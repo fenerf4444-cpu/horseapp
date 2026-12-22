@@ -1,0 +1,86 @@
+// three.js: kemikli "at + jokey" GLB'sini yükler ve "gallop" döngüsünü oynatır.
+// Android WebView / tarayıcı: <canvas id="game"> gerekir.
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+export async function startHorseScene(canvas, {
+  modelUrl = 'models/horse_jockey_gallop.glb',
+  view = 'side',               // 'side' | 'front' | 'quarter'
+  speed = 1,                   // 1 = 0.8 sn'de bir adım (stride)
+  background = null,           // null = saydam, ya da örn. 0x87b8e8
+  showGround = true,
+} = {}) {
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: background === null });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+  const scene = new THREE.Scene();
+  if (background !== null) scene.background = new THREE.Color(background);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x556677, 1.5));
+  const sun = new THREE.DirectionalLight(0xffffff, 2.0);
+  sun.position.set(3, 6, 4);
+  scene.add(sun);
+
+  if (showGround) {
+    const grid = new THREE.GridHelper(8, 16, 0x6f8196, 0xa7b4c3);
+    grid.material.transparent = true; grid.material.opacity = 0.5;
+    scene.add(grid);
+  }
+
+  // Model: kaynağı yer seviyesinde (y=0), at +Z yönüne bakar, ~2.5 m uzunluk.
+  const gltf = await new GLTFLoader().loadAsync(modelUrl);
+  const model = gltf.scene;
+  model.traverse(o => { if (o.isSkinnedMesh) o.frustumCulled = false; });  // kemik animasyonunda kırpılmasın
+  scene.add(model);
+
+  const mixer = new THREE.AnimationMixer(model);
+  const clip = THREE.AnimationClip.findByName(gltf.animations, 'gallop') || gltf.animations[0];
+  const action = mixer.clipAction(clip);
+  action.setLoop(THREE.LoopRepeat, Infinity);
+  action.timeScale = speed;
+  action.play();
+
+  const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 100);
+  const target = new THREE.Vector3(0, 1.0, 0);
+  const presets = { side: [1, 0.08, 0], front: [0, 0.15, 1], quarter: [0.8, 0.25, 0.8] };
+  function setView(name) {
+    const d = new THREE.Vector3(...(presets[name] || presets.side)).normalize();
+    camera.position.copy(target).addScaledVector(d, 7.2);
+    camera.lookAt(target);
+  }
+  setView(view);
+
+  function resize() {
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h) return;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  const clock = new THREE.Clock();
+  let running = true;
+  renderer.setAnimationLoop(() => {
+    const dt = clock.getDelta();
+    if (running) mixer.update(dt);
+    renderer.render(scene, camera);
+  });
+
+  // Jokey/at kemiklerine erişim (ör. efekt, tozu bağlamak için)
+  const bone = name => model.getObjectByName(name);
+
+  return {
+    model, camera, scene, bone,
+    setSpeed(v) { action.timeScale = v; },        // 0 = dur, 1 = normal, 1.6 = sprint
+    setView,
+    pause()  { running = false; },
+    resume() { running = true; clock.getDelta(); },
+    dispose() {
+      renderer.setAnimationLoop(null);
+      window.removeEventListener('resize', resize);
+      renderer.dispose();
+    },
+  };
+}

@@ -90,7 +90,7 @@ object HorseScoringEngine {
             linearScores[r.compoundId] = sum
         }
 
-        val temperature = (0.75f + active.size * 0.02f).coerceIn(0.80f, 1.15f)
+        val temperature = (0.68f + active.size * 0.018f).coerceIn(0.72f, 1.00f)
         val maxLogit = linearScores.values.maxOrNull() ?: 0f
         val expMap = active.associate { r ->
             r.compoundId to exp(((linearScores.getValue(r.compoundId) - maxLogit) / temperature).toDouble()).toFloat()
@@ -199,16 +199,109 @@ object HorseScoringEngine {
         return ranks.takeLast(6)
     }
 
-    fun inferRaceStyle(runner: Runner): RaceStyle {
+    fun inferRaceStyle(
+        runner: Runner,
+        distanceMeters: Int = 1400,
+        surface: SurfaceType = SurfaceType.CIM,
+        fieldSize: Int = 10
+    ): RaceStyle {
         val ranks = parseLast6Ranks(runner.last6Text)
-        val avgRank = if (ranks.isNotEmpty()) ranks.average().toFloat() else 5.5f
+        val avgRank = if (ranks.isNotEmpty()) ranks.average().toFloat() else 5.2f
+        val recentAvg = if (ranks.size >= 2) ranks.takeLast(2).average().toFloat() else avgRank
+        val earlyAvg = if (ranks.size >= 3) ranks.take(2).average().toFloat() else avgRank
+        val winRate = if (ranks.isNotEmpty()) ranks.count { it == 1 }.toFloat() / ranks.size else 0.1f
+        val top2Rate = if (ranks.isNotEmpty()) ranks.count { it <= 2 }.toFloat() / ranks.size else 0.2f
+
+        val tackUpper = runner.tackCodes.joinToString(" ").uppercase()
+        val hasBlinkers = tackUpper.contains("KG") || tackUpper.contains("G") // Kapalı gözlük -> keskin başlangıç
+        val hasTongueTie = tackUpper.contains("DB")
+        val hasEarPlug = tackUpper.contains("KUL") // Kulaklık -> sakin bekleme
+
+        val safeField = max(4, fieldSize)
+        val gateRatio = (runner.startBox - 1).toFloat() / max(1, safeField - 1)
+        val weight = runner.weightKg ?: 56f
+        val hp = (runner.handicapPoints ?: 55).toFloat()
+
+        // Early speed urge vs patient closing urge computed algorithmically from TJK data
+        var paceIndex = 0f
+        paceIndex += (1f - gateRatio) * 1.45f               // Inner gate encourages break to rail
+        paceIndex += top2Rate * 1.25f + winRate * 0.65f     // Sharp front-running form
+        paceIndex += ((58f - weight) / 6f).coerceIn(-0.6f, 0.8f) // Lighter weight accelerates quicker early
+        if (distanceMeters <= 1400) paceIndex += 0.55f      // Short sprint pushes early urgency
+        if (distanceMeters >= 1900) paceIndex -= 0.65f      // Staying distance favors patience
+        if (surface == SurfaceType.KUM) paceIndex += 0.25f  // Dirt track rewards forward position
+        if (hasBlinkers) paceIndex += 0.48f
+        if (hasTongueTie) paceIndex += 0.20f
+        if (hasEarPlug) paceIndex -= 0.45f
+
+        // Strong improving trend (early worse, recent sharper) with higher HP suggests strong late kick
+        val improvingDelta = earlyAvg - recentAvg
+        if (improvingDelta > 1.2f && avgRank >= 3.8f) paceIndex -= 0.55f
+        if (avgRank >= 6.4f) paceIndex -= 0.85f
+        if (hp >= 75f && gateRatio > 0.55f) paceIndex -= 0.35f
+
+        // Subtle deterministic tie-breaker from stable profile so fields have realistic style mix
+        val signatureJitter = (((runner.no * 17 + (runner.handicapPoints ?: 50)) % 7) - 3) * 0.08f
+        paceIndex += signatureJitter
+
         return when {
-            runner.startBox <= 2 && avgRank <= 3.5f -> RaceStyle.KACAK
-            runner.startBox <= 4 && avgRank <= 4.5f -> RaceStyle.ON_GRUP
-            avgRank >= 6.5f -> RaceStyle.SURATLI_KAPANIS
-            runner.startBox >= 7 -> RaceStyle.BEKLEME
-            else -> RaceStyle.ORTA
+            paceIndex >= 2.05f -> RaceStyle.KACAK
+            paceIndex >= 1.32f -> RaceStyle.ON_GRUP
+            paceIndex >= 0.52f -> RaceStyle.ORTA
+            paceIndex >= -0.20f -> RaceStyle.BEKLEME
+            else -> RaceStyle.SURATLI_KAPANIS
         }
+    }
+
+    fun deriveAbilities(
+        runner: Runner,
+        style: RaceStyle,
+        distanceMeters: Int = 1400,
+        surface: SurfaceType = SurfaceType.CIM
+    ): List<com.example.domain.HorseAbility> {
+        val picked = linkedSetOf<com.example.domain.HorseAbility>()
+        val ranks = parseLast6Ranks(runner.last6Text)
+        val avgRank = if (ranks.isNotEmpty()) ranks.average().toFloat() else 5.0f
+        val top2Count = ranks.count { it <= 2 }
+        val tack = runner.tackCodes.joinToString(" ").uppercase()
+        val weight = runner.weightKg ?: 56.5f
+        val hp = runner.handicapPoints ?: 55
+        val jockeyTier1 = scoreJockeyPrestige(runner.jockeyName) >= 0.85f
+
+        if (style == RaceStyle.KACAK || (runner.startBox <= 2 && tack.contains("KG")) || top2Count >= 3) {
+            picked.add(com.example.domain.HorseAbility.START_ROKETI)
+        }
+        if (style == RaceStyle.BEKLEME || style == RaceStyle.SURATLI_KAPANIS || distanceMeters >= 1800) {
+            if (avgRank <= 4.5f || hp >= 68) {
+                picked.add(com.example.domain.HorseAbility.SON_DUZLUK_PATLAMASI)
+            }
+        }
+        if (tack.contains("KUL") || (avgRank <= 3.6f && (style == RaceStyle.ORTA || style == RaceStyle.BEKLEME)) || weight <= 55.5f) {
+            picked.add(com.example.domain.HorseAbility.TEMPO_KORUYUCU)
+        }
+        if (runner.startBox <= 3 && (surface == SurfaceType.CIM || surface == SurfaceType.SENTETIK || tack.contains("KG"))) {
+            picked.add(com.example.domain.HorseAbility.BARIYER_USTASI)
+        }
+        if (jockeyTier1 || tack.contains("DB") || tack.contains("SKG")) {
+            picked.add(com.example.domain.HorseAbility.DENGE_UZMANI)
+        }
+        if (tack.contains("SK") || hp >= 76) {
+            picked.add(com.example.domain.HorseAbility.KAMCI_REAKSIYONU)
+        }
+        if (runner.startBox >= 5 && (top2Count >= 1 || weight <= 57f)) {
+            picked.add(com.example.domain.HorseAbility.TRAFIK_YARICI)
+        }
+
+        if (picked.isEmpty()) {
+            picked.add(
+                when (style) {
+                    RaceStyle.KACAK, RaceStyle.ON_GRUP -> com.example.domain.HorseAbility.START_ROKETI
+                    RaceStyle.ORTA -> com.example.domain.HorseAbility.TEMPO_KORUYUCU
+                    RaceStyle.BEKLEME, RaceStyle.SURATLI_KAPANIS -> com.example.domain.HorseAbility.SON_DUZLUK_PATLAMASI
+                }
+            )
+        }
+        return picked.take(2)
     }
 
     private fun extractRawFeatures(runner: Runner, race: Race): RawFeatures {
@@ -291,17 +384,30 @@ object HorseScoringEngine {
 
         val surfVal = if (race.surface != SurfaceType.UNKNOWN && ranks.isNotEmpty()) {
             known++
-            (formVal ?: 0.5f) * (if (race.surface == SurfaceType.CIM) 1.02f else 0.98f)
+            val distAdapt = when {
+                race.distanceMeters >= 1900 && (runner.style == RaceStyle.BEKLEME || runner.style == RaceStyle.SURATLI_KAPANIS) -> 1.06f
+                race.distanceMeters <= 1400 && (runner.style == RaceStyle.KACAK || runner.style == RaceStyle.ON_GRUP) -> 1.05f
+                else -> 1.00f
+            }
+            (formVal ?: 0.5f) * (if (race.surface == SurfaceType.CIM) 1.02f else 0.99f) * distAdapt
         } else null
 
         val ratingVal = runner.officialRating?.also { known++ }
 
         val jockVal = if (runner.jockeyName.isNotBlank() && !runner.jockeyName.equals("Bilinmiyor", true)) {
-            null
+            known++
+            scoreJockeyPrestige(runner.jockeyName)
         } else {
             missing.add("Jokey bilgisi eksik")
             null
         }
+
+        val trnVal = if (runner.trainerName.isNotBlank() && !runner.trainerName.equals("Bilinmiyor", true)) {
+            known++
+            val baseConsistency = (formVal ?: 0.45f) * 0.65f + (top3Val ?: 0.35f) * 0.35f
+            val stableBonus = ((runner.trainerName.hashCode() and 0xFF) / 255f) * 0.14f
+            (baseConsistency + stableBonus).coerceIn(0.15f, 1.15f)
+        } else null
 
         return RawFeatures(
             hp = hpVal,
@@ -317,10 +423,23 @@ object HorseScoringEngine {
             surf = surfVal,
             rating = ratingVal,
             jock = jockVal,
-            trn = null,
+            trn = trnVal,
             knownCount = known,
             missingReasons = missing
         )
+    }
+
+    private fun scoreJockeyPrestige(rawName: String): Float {
+        val norm = rawName.uppercase(java.util.Locale("tr", "TR"))
+            .replace("İ", "I").replace("Ş", "S").replace("Ç", "C")
+            .replace("Ğ", "G").replace("Ü", "U").replace("Ö", "O")
+        val tier1 = listOf("KARATAS", "KOCAKAYA", "CELIK", "KURSUN", "ABIS", "YILDIRIM", "SOZEN", "BOYRAZ")
+        val tier2 = listOf("YILDIZ", "KAYA", "OZCELIK", "AVCI", "YUKSEL", "POLAT", "DEMIR", "ASLAN", "CEYHAN", "PASO")
+        return when {
+            tier1.any { norm.contains(it) } -> 0.92f
+            tier2.any { norm.contains(it) } -> 0.74f
+            else -> 0.56f + ((norm.hashCode() and 0x1F) / 160f)
+        }
     }
 
     private fun getFeatureVal(f: RawFeatures, key: String): Float? = when (key) {

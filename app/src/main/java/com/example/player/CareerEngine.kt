@@ -200,33 +200,11 @@ object CareerEngine {
             val rankIdx = sortedByPower.indexOfFirst { it.compoundId == runner.compoundId }.coerceAtLeast(0)
             val pct = ((rankIdx.toFloat() / maxIdx) * 100f).roundToInt()
 
-            // Group lock check
-            val groupUpper = race.groupText.uppercase()
-            val requiredGroupLevel = when {
-                groupUpper.contains("GRUP 1") || groupUpper.contains("G1") -> 5
-                groupUpper.contains("GRUP 2") || groupUpper.contains("G2") -> 4
-                groupUpper.contains("GRUP 3") || groupUpper.contains("G3") -> 3
-                else -> 1
-            }
-
-            val unlocked = when {
-                license.level >= 5 -> true
-                license.level < requiredGroupLevel -> pct in license.minPercentile..license.maxPercentile && false
-                else -> pct in license.minPercentile..license.maxPercentile
-            }
-
-            val reason = when {
-                unlocked -> null
-                license.level < requiredGroupLevel -> "Seviye $requiredGroupLevel gerekli (${race.groupText})"
-                pct > license.maxPercentile -> "Güçlü favori — daha yüksek lisans gerekli"
-                else -> "Bu binek üst veya alt lisans aralığında"
-            }
-
             MountEligibility(
                 runner = runner,
                 powerPercentile = pct,
-                isUnlocked = unlocked,
-                lockReasonTr = reason
+                isUnlocked = true,
+                lockReasonTr = null
             )
         }
     }

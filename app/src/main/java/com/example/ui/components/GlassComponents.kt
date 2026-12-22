@@ -1,10 +1,14 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -40,7 +44,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -57,6 +66,12 @@ import com.example.domain.SilkPattern
 import com.example.ui.theme.AmberWarn
 import com.example.ui.theme.ArenaGold
 import com.example.ui.theme.ArenaGoldDeep
+import com.example.ui.theme.ClayCobalt
+import com.example.ui.theme.ClayCobaltDeep
+import com.example.ui.theme.ClaySunnyGold
+import com.example.ui.theme.ClaySunnyOrange
+import com.example.ui.theme.ClaySurfaceBottom
+import com.example.ui.theme.ClaySurfaceTop
 import com.example.ui.theme.CrimsonDanger
 import com.example.ui.theme.EmeraldOk
 import com.example.ui.theme.NeonCyan
@@ -73,53 +88,96 @@ import java.util.Locale
 val LocalHazeState = compositionLocalOf<HazeState?> { null }
 
 /**
- * Glassmorphism card backed by Chris Banes' Haze backdrop blur + specular frost border.
+ * Puffy Soft-3D Claymorphism + Haze translucent card with outer drop shadow,
+ * inner top specular cushion highlight, bottom bevel shadow, and bouncy spring tap feedback.
  */
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(20.dp),
-    tintColor: Color = Color(0xAA0C152B),
-    borderAccent: Color = Color.White.copy(alpha = 0.28f),
-    blurRadius: Dp = 20.dp,
+    shape: Shape = RoundedCornerShape(22.dp),
+    tintColor: Color = ClaySurfaceTop.copy(alpha = 0.80f),
+    borderAccent: Color = Color.White.copy(alpha = 0.34f),
+    blurRadius: Dp = 18.dp,
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
     val hazeState = LocalHazeState.current
-    val borderBrush = Brush.linearGradient(
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val bounceScale by animateFloatAsState(
+        targetValue = if (onClick != null && isPressed) 0.96f else 1f,
+        animationSpec = spring(dampingRatio = 0.42f, stiffness = 540f),
+        label = "glass_clay_bounce"
+    )
+    val borderBrush = Brush.verticalGradient(
         colors = listOf(
+            Color.White.copy(alpha = 0.44f),
             borderAccent,
-            ArenaGold.copy(alpha = 0.14f),
-            Color.White.copy(alpha = 0.06f)
+            Color.Black.copy(alpha = 0.25f)
         )
     )
     val baseModifier = modifier
+        .scale(bounceScale)
+        .shadow(
+            elevation = if (onClick != null && isPressed) 3.dp else 8.dp,
+            shape = shape,
+            ambientColor = Color(0xFF020612),
+            spotColor = Color(0xAA020612)
+        )
         .clip(shape)
         .let { m ->
             if (hazeState != null) {
                 m.hazeEffect(
                     state = hazeState,
                     style = HazeStyle(
-                        backgroundColor = NightNavy,
+                        backgroundColor = ClaySurfaceBottom,
                         tint = HazeTint(tintColor),
                         blurRadius = blurRadius,
-                        noiseFactor = 0.06f
+                        noiseFactor = 0.04f
                     )
                 )
             } else {
                 m.background(
                     Brush.verticalGradient(
                         listOf(
-                            tintColor.copy(alpha = 0.88f),
-                            NightNavyElevated.copy(alpha = 0.92f)
+                            tintColor.copy(alpha = 0.92f),
+                            ClaySurfaceBottom.copy(alpha = 0.96f)
                         )
                     )
                 )
             }
         }
-        .border(width = 1.dp, brush = borderBrush, shape = shape)
+        .drawBehind {
+            drawRect(
+                brush = Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = 0.22f),
+                    0.22f to Color.White.copy(alpha = 0.04f),
+                    0.78f to Color.Transparent,
+                    1f to Color.Black.copy(alpha = 0.30f)
+                )
+            )
+            drawLine(
+                brush = Brush.horizontalGradient(
+                    listOf(
+                        Color.Transparent,
+                        Color.White.copy(alpha = 0.34f),
+                        Color.Transparent
+                    )
+                ),
+                start = Offset(size.width * 0.08f, 1.2.dp.toPx()),
+                end = Offset(size.width * 0.92f, 1.2.dp.toPx()),
+                strokeWidth = 1.2.dp.toPx()
+            )
+        }
+        .border(width = 1.25.dp, brush = borderBrush, shape = shape)
         .let { m ->
-            if (onClick != null) m.clickable(onClick = onClick) else m
+            if (onClick != null) {
+                m.clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onClick
+                )
+            } else m
         }
 
     Box(modifier = baseModifier, content = content)
@@ -133,13 +191,22 @@ fun GlassPill(
     icon: (@Composable () -> Unit)? = null
 ) {
     Surface(
-        modifier = modifier,
+        modifier = modifier.shadow(elevation = 6.dp, shape = RoundedCornerShape(50), ambientColor = color, spotColor = color),
         shape = RoundedCornerShape(50),
-        color = color.copy(alpha = 0.16f),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.55f))
+        color = color.copy(alpha = 0.22f),
+        border = BorderStroke(
+            1.2.dp,
+            Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.55f), color.copy(alpha = 0.72f)))
+        )
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            modifier = Modifier
+                .background(
+                    Brush.verticalGradient(
+                        listOf(color.copy(alpha = 0.18f), Color.Transparent)
+                    )
+                )
+                .padding(horizontal = 11.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
@@ -151,7 +218,7 @@ fun GlassPill(
                 text = text,
                 style = MaterialTheme.typography.labelSmall,
                 color = color,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.ExtraBold
             )
         }
     }
@@ -166,30 +233,66 @@ fun GlassPrimaryButton(
     accentGold: Boolean = true,
     testTag: String = ""
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.94f else 1f,
+        animationSpec = spring(dampingRatio = 0.38f, stiffness = 540f),
+        label = "clay_primary_btn_bounce"
+    )
     val bgBrush = if (accentGold) {
-        Brush.horizontalGradient(listOf(ArenaGold, Color(0xFFFFD875), ArenaGoldDeep))
+        Brush.verticalGradient(listOf(ClaySunnyGold, ArenaGold, ClaySunnyOrange))
     } else {
-        Brush.horizontalGradient(listOf(NeonCyan, Color(0xFF0EA5E9)))
+        Brush.verticalGradient(listOf(ClayCobalt, NeonCyan, ClayCobaltDeep))
     }
+    val shape = RoundedCornerShape(24.dp)
     Box(
         modifier = modifier
             .let { if (testTag.isNotEmpty()) it.testTag(testTag) else it }
-            .defaultMinSize(minHeight = 52.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(if (enabled) bgBrush else Brush.horizontalGradient(listOf(Color(0xFF334155), Color(0xFF1E293B))))
-            .border(
-                1.dp,
-                Color.White.copy(alpha = if (enabled) 0.45f else 0.12f),
-                RoundedCornerShape(16.dp)
+            .scale(scale)
+            .defaultMinSize(minHeight = 56.dp)
+            .shadow(
+                elevation = if (isPressed) 4.dp else 12.dp,
+                shape = shape,
+                ambientColor = if (accentGold) ClaySunnyOrange else ClayCobaltDeep,
+                spotColor = if (accentGold) ClaySunnyOrange else ClayCobaltDeep
             )
-            .clickable(enabled = enabled, onClick = onClick)
+            .clip(shape)
+            .background(if (enabled) bgBrush else Brush.verticalGradient(listOf(Color(0xFF334155), Color(0xFF1E293B))))
+            .drawBehind {
+                val w = size.width
+                val h = size.height
+                drawRoundRect(
+                    color = Color.White.copy(alpha = if (enabled) 0.30f else 0.08f),
+                    topLeft = Offset(w * 0.08f, 3.dp.toPx()),
+                    size = Size(w * 0.84f, h * 0.32f),
+                    cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx())
+                )
+                drawRoundRect(
+                    color = Color.Black.copy(alpha = 0.22f),
+                    topLeft = Offset(0f, h - 6.dp.toPx()),
+                    size = Size(w, 6.dp.toPx()),
+                    cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx())
+                )
+            }
+            .border(
+                1.5.dp,
+                Color.White.copy(alpha = if (enabled) 0.56f else 0.14f),
+                shape
+            )
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
             .padding(horizontal = 20.dp, vertical = 14.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = text,
             style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.Black,
             color = if (enabled) NightNavy else Color(0xFF94A3B8),
             letterSpacing = 0.7.sp
         )

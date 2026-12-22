@@ -54,10 +54,10 @@ object TjkDemoFixtures {
                         condText = "3 ve Yukarı İngilizler • Çim 1600m • İyi Pist",
                         provenance = provenance,
                         specs = listOf(
-                            DemoRunnerSpec(1, "GÖKBEY", "4y d a", 1, "A. Çelik", "M. Kaya", "B. Akarsu", 1, listOf("KG", "DB"), 58f, 94, 21, "1-2-1-1-3-1", 28f, 2.4f, "Kırmızı beyaz çizgili, lacivert kol, kırmızı kasket"),
-                            DemoRunnerSpec(2, "YILDIRIM HAN", "5y a a", 2, "H. Karataş", "S. Demir", "S. Demirci", null, listOf("SK"), 59f, 90, 18, "2-1-3-2-1-2", 22f, 3.1f, "Lacivert sarı yıldızlı, sarı kasket"),
-                            DemoRunnerSpec(3, "RÜZGAR KIZI", "4y k k", 3, "G. Kocakaya", "E. Aksoy", "E. Aksoy", null, listOf("KG"), 56.5f, 82, 24, "3-4-2-1-4-3", 14f, 5.2f, "Turkuaz beyaz çapraz kuşaklı, beyaz kasket"),
-                            DemoRunnerSpec(4, "ANADOLU ATEŞİ", "4y d a", 4, "M. Kaya", "T. Arslan", "B. Akarsu", 1, listOf("DB", "SK"), 58f, 78, 16, "4-2-5-3-2-4", 11f, 6.8f, "Kırmızı beyaz çizgili, lacivert kol, kırmızı kasket"),
+                            DemoRunnerSpec(1, "GÖKBEY", "4y d a", 1, "A. Çelik", "M. Kaya", "B. Akarsu", 1, listOf("KG", "SK"), 58f, 94, 21, "1-2-1-1-3-1", 28f, 2.4f, "Kırmızı beyaz şeritli, beyaz yaka, kırmızı kasket"),
+                            DemoRunnerSpec(2, "YILDIRIM HAN", "5y d a", 2, "H. Karataş", "S. Demir", "S. Demirci", null, listOf("KG", "DB"), 59f, 90, 18, "2-1-3-2-1-2", 22f, 3.1f, "Mavi beyaz yaka, mavi kasket"),
+                            DemoRunnerSpec(3, "RÜZGAR KIZI", "4y a k", 3, "G. Kocakaya", "E. Aksoy", "E. Aksoy", null, emptyList(), 56.5f, 82, 24, "3-4-2-1-4-3", 14f, 5.2f, "Sarı siyah çapraz, sarı kasket"),
+                            DemoRunnerSpec(4, "ANADOLU ATEŞİ", "4y yağız a", 4, "M. Kaya", "T. Arslan", "B. Akarsu", 1, emptyList(), 58f, 78, 16, "4-2-5-3-2-4", 11f, 6.8f, "Yeşil beyaz düz, yeşil kasket"),
                             DemoRunnerSpec(5, "BOĞAZİÇİ ESİNTİSİ", "3y y a", 5, "Ö. Yıldırım", "K. Şahin", "K. Şahin", null, emptyList(), 55f, 74, 28, "5-3-1-4-6-2", 9f, 8.9f, "Siyah turuncu benekli, turuncu kol"),
                             DemoRunnerSpec(6, "KIZIL ELMA", "5y a a", 6, "V. Abiş", "N. Aydın", "N. Aydın", null, listOf("KG"), 57.5f, 71, 32, "6-5-3-2-5-4", 7f, 11.4f, "Bordo beyaz şeritli, bordo kasket"),
                             DemoRunnerSpec(7, "KARADENİZ FIRTINASI", "4y d a", 7, "F. Yardımcı", "B. Çetin", "B. Çetin", null, listOf("SKG"), 56f, 66, 14, "7-4-6-3-5-5", 5f, 16.5f, "Mor beyaz düz, mor kasket"),
@@ -235,7 +235,21 @@ object TjkDemoFixtures {
                 scratchReason = if (s.scratched) "Koşmuyor / Çıkarıldı (Demo)" else null,
                 style = com.example.domain.RaceStyle.ORTA
             )
-            base.copy(style = HorseScoringEngine.inferRaceStyle(base))
+            val inferredStyle = HorseScoringEngine.inferRaceStyle(
+                runner = base,
+                distanceMeters = distance,
+                surface = surface,
+                fieldSize = specs.size.coerceAtLeast(4)
+            )
+            base.copy(
+                style = inferredStyle,
+                abilities = HorseScoringEngine.deriveAbilities(
+                    runner = base,
+                    style = inferredStyle,
+                    distanceMeters = distance,
+                    surface = surface
+                )
+            )
         }
 
         return HorseScoringEngine.scoreRace(

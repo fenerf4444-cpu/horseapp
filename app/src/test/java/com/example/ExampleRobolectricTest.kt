@@ -48,6 +48,7 @@ class ExampleRobolectricTest {
                     onToggleMute = {},
                     onVolumeChange = {},
                     onSetLobbyPreview = { _, _, _ -> },
+                    onShowcaseHop = {},
                     onShiftDate = {},
                     onRefreshProgram = {},
                     onActivateDemo = {},

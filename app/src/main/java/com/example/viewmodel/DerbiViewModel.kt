@@ -3,6 +3,9 @@ package com.example.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.audio.AiAudioUiState
+import com.example.audio.AiGeneratedAudio
+import com.example.audio.AiRaceAudioService
 import com.example.audio.SoundEngine
 import com.example.data.TjkDemoFixtures
 import com.example.data.TjkFetchResult
@@ -14,6 +17,7 @@ import com.example.domain.DataProvenance
 import com.example.domain.DataSourceStatus
 import com.example.domain.Hippodrome
 import com.example.domain.LightingMode
+import com.example.domain.LightingPreference
 import com.example.domain.OfficialRaceResult
 import com.example.domain.Race
 import com.example.domain.Runner
@@ -39,6 +43,7 @@ import com.example.simulation.SimTuningConfig
 import com.example.simulation.SimulationSnapshot
 import com.example.simulation.WhipFeedback
 import com.example.ui.arena.ArenaCameraMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -89,8 +94,15 @@ data class DerbiUiState(
     val lastWhipPulseTick: Int = -1,
     val lobbyShowcaseSurface: SurfaceType = SurfaceType.CIM,
     val lobbyShowcaseCond: TrackCondition = TrackCondition.IYI,
-    val lobbyShowcaseLighting: LightingMode = LightingMode.NIGHT,
-    val selectedCameraMode: ArenaCameraMode = ArenaCameraMode.CHASE
+    val lobbyShowcaseLighting: LightingMode = LightingMode.DAY,
+    val selectedCameraMode: ArenaCameraMode = ArenaCameraMode.CHASE,
+    val orbitYawRad: Float = 0.68f,
+    val orbitPitchRad: Float = 0.28f,
+    val orbitDistanceM: Float = 5.4f,
+    val orbitAutoRotate: Boolean = false,
+    val lobbyShowcaseHopTick: Int = 0,
+    val aiGateAudioState: AiAudioUiState = AiAudioUiState.Idle,
+    val aiVerdictAudioState: AiAudioUiState = AiAudioUiState.Idle
 )
 
 class DerbiViewModel(application: Application) : AndroidViewModel(application) {
@@ -104,11 +116,30 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(DerbiUiState())
     val uiState: StateFlow<DerbiUiState> = _uiState.asStateFlow()
 
+    private val aiAudioService = AiRaceAudioService()
+    private var gateAudioJob: Job? = null
+    private var stretchAudioJob: Job? = null
+    private var wireAudioJob: Job? = null
+    private var verdictAudioJob: Job? = null
+    private var preparedGateKey: String? = null
+    private var raceStartedWallMs: Long = 0L
+    private var gateAiDelivered: Boolean = false
+    private var stretchAiRequested: Boolean = false
+    private var stretchAiAudio: AiGeneratedAudio? = null
+    private var stretchAiPlayed: Boolean = false
+    private var stretchWaitingSinceMs: Long = 0L
+    private var wireAiRequested: Boolean = false
+    private var wireAiAudio: AiGeneratedAudio? = null
+    private var wireAiPlayed: Boolean = false
+    private var wireWaitingSinceMs: Long = 0L
     private var simEngine: RaceSimulationEngine? = null
     private var simJob: Job? = null
     private var lastSeed: Long = System.currentTimeMillis()
     private var lastStartReaction: Float = 0.75f
     private var photoShutterFired: Boolean = false
+    private var lastSyncedControlDefault: String? = null
+    private var lastSyncedCameraDefault: String? = null
+    private var currentRouteIsRaceActive: Boolean = false
 
     init {
         viewModelScope.launch {
@@ -118,7 +149,21 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             settingsRepo.settingsFlow.collect { s ->
                 soundEngine.updateSettings(s)
-                _uiState.update { it.copy(settings = s) }
+                _uiState.update { state ->
+                    val nextControl = if (lastSyncedControlDefault != s.defaultControlMode && simEngine == null) {
+                        JockeyControlMode.entries.firstOrNull { it.name == s.defaultControlMode } ?: state.controlMode
+                    } else state.controlMode
+                    val nextCam = if (lastSyncedCameraDefault != s.defaultCameraMode && simEngine == null) {
+                        ArenaCameraMode.entries.firstOrNull { it.name == s.defaultCameraMode } ?: state.selectedCameraMode
+                    } else state.selectedCameraMode
+                    lastSyncedControlDefault = s.defaultControlMode
+                    lastSyncedCameraDefault = s.defaultCameraMode
+                    state.copy(
+                        settings = s,
+                        controlMode = nextControl,
+                        selectedCameraMode = nextCam
+                    )
+                }
             }
         }
         loadDailyProgram(_uiState.value.programDateIso)
@@ -135,12 +180,17 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(isLoadingProgram = true, programErrorTr = null) }
             when (val res = tjkRepo.loadDailyHippodromes(dateIso, forceRefresh)) {
                 is TjkFetchResult.Success -> {
+                    val firstHip = res.data.firstOrNull()
+                    val firstRace = firstHip?.races?.firstOrNull()
                     _uiState.update {
                         it.copy(
                             isLoadingProgram = false,
                             hippodromes = res.data,
                             programProvenance = res.provenance,
-                            programErrorTr = null
+                            programErrorTr = null,
+                            lobbyShowcaseSurface = firstRace?.surface ?: it.lobbyShowcaseSurface,
+                            lobbyShowcaseCond = firstRace?.trackCondition ?: TrackCondition.IYI,
+                            lobbyShowcaseLighting = if (firstHip?.isNightRace == true) LightingMode.NIGHT else LightingMode.DAY
                         )
                     }
                 }
@@ -161,12 +211,17 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
     fun activateDemoMode() {
         soundEngine.playUiClick()
         val demoHips = TjkDemoFixtures.buildDemoProgram(_uiState.value.programDateIso)
+        val firstHip = demoHips.firstOrNull()
+        val firstRace = firstHip?.races?.firstOrNull()
         _uiState.update {
             it.copy(
                 isLoadingProgram = false,
                 hippodromes = demoHips,
                 programProvenance = demoHips.first().provenance,
-                programErrorTr = null
+                programErrorTr = null,
+                lobbyShowcaseSurface = firstRace?.surface ?: it.lobbyShowcaseSurface,
+                lobbyShowcaseCond = firstRace?.trackCondition ?: TrackCondition.IYI,
+                lobbyShowcaseLighting = if (firstHip?.isNightRace == true) LightingMode.NIGHT else LightingMode.DAY
             )
         }
     }
@@ -177,11 +232,15 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             when (val res = tjkRepo.loadHippodromeRaces(hip)) {
                 is TjkFetchResult.Success -> {
+                    val featuredRace = res.data.races.firstOrNull()
                     _uiState.update {
                         it.copy(
                             selectedHippodrome = res.data,
                             isLoadingRaces = false,
-                            racesErrorTr = null
+                            racesErrorTr = null,
+                            lobbyShowcaseSurface = featuredRace?.surface ?: it.lobbyShowcaseSurface,
+                            lobbyShowcaseCond = featuredRace?.trackCondition ?: it.lobbyShowcaseCond,
+                            lobbyShowcaseLighting = if (res.data.isNightRace) LightingMode.NIGHT else LightingMode.DAY
                         )
                     }
                 }
@@ -212,9 +271,11 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
                 mountSelection = mountState,
                 compareRunners = emptyList(),
                 lastRewardBreakdown = null,
-                officialRaceResult = null
+                officialRaceResult = null,
+                aiGateAudioState = AiAudioUiState.Idle
             )
         }
+        prepareStartGateAiAudio()
     }
 
     fun rerollMountCandidates() {
@@ -222,6 +283,7 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
         val current = _uiState.value.mountSelection ?: return
         val next = CareerEngine.rerollCandidates(current, System.currentTimeMillis())
         _uiState.update { it.copy(mountSelection = next) }
+        prepareStartGateAiAudio()
     }
 
     fun pickRandomMount() {
@@ -229,6 +291,7 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
         val current = _uiState.value.mountSelection ?: return
         val next = CareerEngine.pickRandomMount(current, System.currentTimeMillis())
         _uiState.update { it.copy(mountSelection = next) }
+        prepareStartGateAiAudio()
     }
 
     fun selectMount(mount: MountEligibility) {
@@ -237,6 +300,7 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(mountSelection = it.mountSelection?.copy(selectedMount = mount, usedRandomMount = false))
         }
+        prepareStartGateAiAudio()
     }
 
     fun toggleCompareRunner(runner: Runner) {
@@ -260,6 +324,68 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(controlMode = mode) }
     }
 
+    fun prepareStartGateAiAudio() {
+        val hipName = _uiState.value.selectedHippodrome?.name ?: "Hipodrom"
+        val race = _uiState.value.selectedRace ?: return
+        val mount = _uiState.value.mountSelection?.selectedMount?.runner ?: return
+        val key = "${race.raceNo}_${mount.compoundId}"
+
+        aiAudioService.getCachedStartGateAudio(race.raceNo, mount.compoundId)?.let { cached ->
+            preparedGateKey = key
+            _uiState.update { it.copy(aiGateAudioState = AiAudioUiState.Ready(cached)) }
+            return
+        }
+
+        // Keep an active or already-completed request for this exact race & mount intact
+        val currentUiState = _uiState.value.aiGateAudioState
+        if (preparedGateKey == key && (gateAudioJob?.isActive == true || currentUiState is AiAudioUiState.Ready)) {
+            return
+        }
+
+        preparedGateKey = key
+        gateAudioJob?.cancel()
+        gateAudioJob = viewModelScope.launch {
+            _uiState.update { it.copy(aiGateAudioState = AiAudioUiState.Loading) }
+            try {
+                val audio = aiAudioService.generateStartGateAudio(
+                    hippodromeName = hipName,
+                    race = race,
+                    playerMount = mount
+                )
+                _uiState.update { it.copy(aiGateAudioState = AiAudioUiState.Ready(audio)) }
+                // If the race just broke out of the gate while Gemini was finishing synthesis, deliver it live
+                val withinOpeningWindow = System.currentTimeMillis() - raceStartedWallMs <= 6_500L
+                if (simEngine != null && !_uiState.value.isRacePaused && !gateAiDelivered && withinOpeningWindow) {
+                    gateAiDelivered = true
+                    soundEngine.playAiAudioClip(audio, showSubtitle = true, interruptTts = true)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        aiGateAudioState = AiAudioUiState.Error(
+                            e.localizedMessage ?: "AI start anonsu oluşturulamadı."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelStartGate() {
+        gateAudioJob?.cancel()
+        gateAudioJob = null
+        preparedGateKey = null
+        soundEngine.stopSpeech()
+        soundEngine.stopRaceAudioLoops()
+        _uiState.update { it.copy(aiGateAudioState = AiAudioUiState.Idle) }
+    }
+
+    fun playAiVerdictClip(audio: AiGeneratedAudio) {
+        soundEngine.playAiAudioClip(audio, showSubtitle = true)
+    }
+
     fun startSimulation(
         startReactionScore: Float,
         replayMode: Boolean = false,
@@ -271,6 +397,22 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
         lastSeed = seed
         lastStartReaction = startReactionScore
         photoShutterFired = false
+        stretchAudioJob?.cancel()
+        stretchAudioJob = null
+        wireAudioJob?.cancel()
+        wireAudioJob = null
+        verdictAudioJob?.cancel()
+        stretchAiRequested = false
+        stretchAiAudio = null
+        stretchAiPlayed = false
+        stretchWaitingSinceMs = 0L
+        wireAiRequested = false
+        wireAiAudio = null
+        wireAiPlayed = false
+        wireWaitingSinceMs = 0L
+        if (!replayMode) {
+            _uiState.update { it.copy(aiVerdictAudioState = AiAudioUiState.Idle) }
+        }
 
         val track = OvalTrack.fromProfile(_uiState.value.selectedHippodrome?.profile)
         val engine = RaceSimulationEngine(
@@ -281,6 +423,7 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
             track = track,
             tuning = _uiState.value.tuningConfig,
             simplifiedDifficulty = _uiState.value.settings.simplifiedControls,
+            difficultyPreset = _uiState.value.settings.difficultyPreset,
             startReactionScore = startReactionScore
         )
         if (replayMode) {
@@ -316,7 +459,15 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        soundEngine.playRaceStartSequence()
+        val readyGateAudio = (_uiState.value.aiGateAudioState as? AiAudioUiState.Ready)?.audio
+            ?: aiAudioService.getCachedStartGateAudio(race.raceNo, mount.compoundId)
+        raceStartedWallMs = System.currentTimeMillis()
+        gateAiDelivered = (readyGateAudio != null)
+        soundEngine.playRaceStartSequence(
+            aiGateAudio = readyGateAudio,
+            surface = race.surface,
+            condition = race.trackCondition
+        )
         soundEngine.vibrateMs(25L)
 
         _uiState.update {
@@ -341,6 +492,9 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
             var fpsTimer = 0f
             var currentFps = 60
             var smoothedTimeScale = 1.0f
+            var photoFreezeDone = false
+            var photoFreezeActive = false
+            var photoFreezeElapsed = 0f
 
             while (isActive) {
                 val nowNs = System.nanoTime()
@@ -350,9 +504,24 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
                 if (!_uiState.value.isRacePaused) {
                     val engine = simEngine ?: break
                     val preSnap = _uiState.value.liveSnapshot
+                    if (photoFreezeActive) {
+                        photoFreezeElapsed += rawFrameSec
+                        if (photoFreezeElapsed >= 0.68f) {
+                            photoFreezeActive = false
+                            photoFreezeDone = true
+                            accum = 0f
+                            preSnap?.let { s ->
+                                _uiState.update { it.copy(liveSnapshot = s.copy(isPhotoFreezeFrame = false)) }
+                            }
+                        } else {
+                            delay(16L)
+                            continue
+                        }
+                    }
+
                     val targetScale = when {
-                        preSnap?.isFinal30mPhotoZone == true -> 0.40f
-                        preSnap?.isSlowMoPhotoFinish == true -> 0.48f
+                        preSnap?.isFinal30mPhotoZone == true -> 0.42f
+                        preSnap?.isSlowMoPhotoFinish == true -> 0.50f
                         else -> 1.0f
                     }
                     smoothedTimeScale += (targetScale - smoothedTimeScale) * (rawFrameSec * 6.5f).coerceIn(0f, 1f)
@@ -368,6 +537,9 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
                         frameEvents.addAll(evts)
                         accum -= SimConfig.DT
                         stepsThisFrame++
+                        if (!photoFreezeDone && s.horses.firstOrNull()?.finishTimeSeconds != null) {
+                            break
+                        }
                         if (s.isFinished) break
                     }
                     val simMs = (System.nanoTime() - simStartNs) / 1_000_000f
@@ -383,8 +555,51 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
                     if (latestSnap != null) {
                         val race = _uiState.value.selectedRace
                         val surface = race?.surface ?: SurfaceType.CIM
-                        val cond = race?.trackCondition ?: TrackCondition.IYI
+                        val cond = latestSnap.trackCondition
                         val progress = (latestSnap.playerHorse.distanceMeters / latestSnap.raceDistanceMeters.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        val leadProgress = ((latestSnap.horses.firstOrNull()?.distanceMeters ?: latestSnap.playerHorse.distanceMeters) /
+                            latestSnap.raceDistanceMeters.coerceAtLeast(1)).coerceIn(0f, 1f)
+
+                        // Pre-generate real Gemini AI live stretch & finish wire broadcast calls cleanly ahead of cue
+                        if (!_uiState.value.isReplayMode && race != null) {
+                            if (!stretchAiRequested && leadProgress >= 0.54f && !latestSnap.isPostFinishCooldown) {
+                                stretchAiRequested = true
+                                val snapForStretch = latestSnap
+                                stretchAudioJob = viewModelScope.launch {
+                                    runCatching {
+                                        aiAudioService.generateStretchCallAudio(race, snapForStretch)
+                                    }.onSuccess { audio ->
+                                        stretchAiAudio = audio
+                                        val waited = System.currentTimeMillis() - stretchWaitingSinceMs
+                                        if (stretchWaitingSinceMs > 0L && waited <= 4500L && !stretchAiPlayed &&
+                                            simEngine != null && !_uiState.value.isRacePaused && !wireAiPlayed
+                                        ) {
+                                            stretchAiPlayed = true
+                                            soundEngine.playAiAudioClip(audio, showSubtitle = true, interruptTts = true)
+                                        }
+                                    }
+                                }
+                            }
+                            if (!wireAiRequested && leadProgress >= 0.91f) {
+                                wireAiRequested = true
+                                val snapForWire = latestSnap
+                                wireAudioJob = viewModelScope.launch {
+                                    runCatching {
+                                        aiAudioService.generateFinishWireAudio(race, snapForWire)
+                                    }.onSuccess { audio ->
+                                        wireAiAudio = audio
+                                        val waited = System.currentTimeMillis() - wireWaitingSinceMs
+                                        if (wireWaitingSinceMs > 0L && waited <= 4000L && !wireAiPlayed &&
+                                            simEngine != null && !_uiState.value.isRacePaused
+                                        ) {
+                                            wireAiPlayed = true
+                                            soundEngine.playAiAudioClip(audio, showSubtitle = true, interruptTts = true)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         soundEngine.updateCrowdFinishSurge(progress)
                         soundEngine.updateRaceAudioLoops(
                             playerSpeedMps = latestSnap.playerHorse.speedMps,
@@ -392,9 +607,14 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
                             isPaused = false,
                             isCooldown = latestSnap.isPostFinishCooldown
                         )
-                        if (!photoShutterFired && (latestSnap.isFinal30mPhotoZone || latestSnap.horses.firstOrNull()?.finishTimeSeconds != null)) {
+                        val leaderFinishedNow = latestSnap.horses.firstOrNull()?.finishTimeSeconds != null
+                        if (!photoShutterFired && leaderFinishedNow) {
                             photoShutterFired = true
                             soundEngine.playPhotoFinishShutter()
+                        }
+                        if (!photoFreezeDone && leaderFinishedNow) {
+                            photoFreezeActive = true
+                            photoFreezeElapsed = 0f
                         }
 
                         var collisionTick = _uiState.value.lastCollisionPulseTick
@@ -413,35 +633,100 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
                                     collisionTick = latestSnap.tick
                                 }
                                 RaceEventType.WHIP_MUKEMMEL -> {
-                                    soundEngine.playWhipChain(isPerfect = true)
-                                    soundEngine.vibrateMs(25L)
+                                    if (_uiState.value.isReplayMode) {
+                                        soundEngine.playWhipChain(isPerfect = true)
+                                        soundEngine.vibrateMs(25L)
+                                    }
                                     whipTick = latestSnap.tick
+                                    if (evt.messageTr.isNotBlank()) {
+                                        if (soundEngine.isAiVoiceActive()) {
+                                            soundEngine.showSubtitleOnly(evt.messageTr, evt.priority)
+                                        } else {
+                                            soundEngine.announce(evt.messageTr, evt.priority, 0.86f)
+                                        }
+                                    }
                                 }
                                 RaceEventType.WHIP_IYI, RaceEventType.WHIP_ZAYIF -> {
-                                    soundEngine.playWhipChain(isPerfect = false)
-                                    soundEngine.vibrateMs(15L)
+                                    if (evt.id.startsWith("WHIP_SPAM_")) {
+                                        soundEngine.playHapticWhipSpamPenalty()
+                                    } else if (_uiState.value.isReplayMode) {
+                                        soundEngine.playWhipChain(isPerfect = false)
+                                        soundEngine.vibrateMs(15L)
+                                    }
                                     whipTick = latestSnap.tick
+                                    if (evt.messageTr.isNotBlank()) {
+                                        if (soundEngine.isAiVoiceActive()) {
+                                            soundEngine.showSubtitleOnly(evt.messageTr, evt.priority)
+                                        } else {
+                                            soundEngine.announce(evt.messageTr, evt.priority, 0.65f)
+                                        }
+                                    }
                                 }
                                 RaceEventType.FLOW_ACTIVATED -> {
                                     soundEngine.vibrateMs(12L)
-                                    soundEngine.announce(evt.messageTr, evt.priority, 0.55f)
+                                    if (soundEngine.isAiVoiceActive()) {
+                                        soundEngine.showSubtitleOnly(evt.messageTr, evt.priority)
+                                    } else {
+                                        soundEngine.announce(evt.messageTr, evt.priority, 0.55f)
+                                    }
+                                }
+                                RaceEventType.FINAL_400 -> {
+                                    val aiStretch = stretchAiAudio
+                                    if (aiStretch != null && !stretchAiPlayed) {
+                                        stretchAiPlayed = true
+                                        soundEngine.playAiAudioClip(aiStretch, showSubtitle = true, interruptTts = true)
+                                    } else if (stretchAudioJob?.isActive == true) {
+                                        stretchWaitingSinceMs = System.currentTimeMillis()
+                                        soundEngine.showSubtitleOnly(evt.messageTr, evt.priority)
+                                    } else if (evt.messageTr.isNotBlank()) {
+                                        soundEngine.announce(evt.messageTr, evt.priority, 0.90f, interruptLowerPriority = true)
+                                    }
                                 }
                                 RaceEventType.FINISH -> {
                                     soundEngine.vibrateMs(60L)
-                                    soundEngine.announce(evt.messageTr, evt.priority, 0.95f)
+                                    val aiWire = wireAiAudio
+                                    if (aiWire != null && !wireAiPlayed) {
+                                        wireAiPlayed = true
+                                        soundEngine.playAiAudioClip(aiWire, showSubtitle = true, interruptTts = true)
+                                    } else if (wireAudioJob?.isActive == true) {
+                                        wireWaitingSinceMs = System.currentTimeMillis()
+                                        soundEngine.showSubtitleOnly(evt.messageTr, evt.priority)
+                                    } else if (evt.messageTr.isNotBlank()) {
+                                        soundEngine.announce(evt.messageTr, evt.priority, 0.95f, interruptLowerPriority = true)
+                                    }
                                 }
                                 else -> {
                                     if (evt.messageTr.isNotBlank()) {
-                                        val exc = if (evt.priority >= 8) 0.9f else 0.45f
-                                        soundEngine.announce(evt.messageTr, evt.priority, exc)
+                                        val isGateCallCoveredByAi = evt.id == "START_GATE" &&
+                                            (gateAiDelivered || gateAudioJob?.isActive == true)
+                                        val isVerdictCoveredByAi = evt.id == "POST_RACE_VERDICT" &&
+                                            (wireAiPlayed || wireAudioJob?.isActive == true || soundEngine.isAiVoiceActive())
+                                        if (isGateCallCoveredByAi || isVerdictCoveredByAi || soundEngine.isAiVoiceActive()) {
+                                            soundEngine.showSubtitleOnly(evt.messageTr, evt.priority)
+                                        } else {
+                                            val exc = when {
+                                                evt.id == "POST_RACE_VERDICT" -> 0.60f
+                                                evt.priority >= 8 -> 0.90f
+                                                else -> 0.50f
+                                            }
+                                            val shouldInterrupt = evt.type == RaceEventType.FINAL_100 ||
+                                                evt.type == RaceEventType.PHOTO_FINISH_ALERT
+                                            soundEngine.announce(evt.messageTr, evt.priority, exc, interruptLowerPriority = shouldInterrupt)
+                                        }
                                     }
                                 }
                             }
                         }
 
+                        val emittedSnap = if (photoFreezeActive) {
+                            latestSnap.copy(isPhotoFreezeFrame = true)
+                        } else {
+                            latestSnap
+                        }
+
                         _uiState.update {
                             it.copy(
-                                liveSnapshot = latestSnap,
+                                liveSnapshot = emittedSnap,
                                 telemetryFps = currentFps,
                                 telemetrySimMs = simMs,
                                 lastCollisionPulseTick = collisionTick,
@@ -500,6 +785,27 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             fetchOfficialResult(hip, race)
+            verdictAudioJob?.cancel()
+            verdictAudioJob = viewModelScope.launch {
+                _uiState.update { it.copy(aiVerdictAudioState = AiAudioUiState.Loading) }
+                try {
+                    val audio = aiAudioService.generatePostRaceVerdictAudio(race, snap)
+                    _uiState.update { it.copy(aiVerdictAudioState = AiAudioUiState.Ready(audio)) }
+                    if (!soundEngine.isAiVoiceActive() && simEngine != null) {
+                        soundEngine.playAiAudioClip(audio, showSubtitle = true, interruptTts = true)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _uiState.update {
+                        it.copy(
+                            aiVerdictAudioState = AiAudioUiState.Error(
+                                e.localizedMessage ?: "AI yarış sonu yorumu oluşturulamadı."
+                            )
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -516,6 +822,111 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
         simEngine?.setAccelerating(pressed)
     }
 
+    fun setReinsHeld(held: Boolean) {
+        simEngine?.setReinsHeld(held)
+    }
+
+    fun setSteerHold(dir: Int) {
+        simEngine?.setSteerHold(dir)
+    }
+
+    fun setSteerInput(steer: Float) {
+        simEngine?.setSteerInput(steer)
+    }
+
+    fun setRideThrottle(throttle: Float, reinsHeld: Boolean) {
+        simEngine?.setRideThrottle(throttle, reinsHeld)
+    }
+
+    fun resetRaceInputs() {
+        simEngine?.resetManualInputs()
+    }
+
+    fun onTempoThresholdHaptic() {
+        soundEngine.playHapticTempoThreshold()
+    }
+
+    fun tapReinsRhythm() {
+        val engine = simEngine ?: return
+        if (engine.isRhythmReadyToLock()) {
+            activateRhythmPace()
+            return
+        }
+        val count = engine.tapReinsRhythm()
+        soundEngine.playRhythmTick(count)
+        soundEngine.vibrateMs(if (count >= 5) 22L else 10L)
+    }
+
+    fun activateRhythmPace() {
+        val prevPips = _uiState.value.liveSnapshot?.reinsRhythmCount ?: 5
+        val activated = simEngine?.activateRhythmPace() ?: false
+        if (activated) {
+            if (prevPips >= 5) {
+                soundEngine.playRhythmLockChime()
+                soundEngine.vibrateMs(28L)
+                soundEngine.announce(
+                    "Tam güç ritim kilitlendi! Safkan ideal tempoda ivmelendi!",
+                    priority = 6,
+                    excitement = 0.78f
+                )
+            } else {
+                soundEngine.playRhythmTick(prevPips.coerceIn(1, 5))
+                soundEngine.vibrateMs(16L)
+            }
+        }
+    }
+
+    fun triggerRhythmTap() {
+        val prevPips = _uiState.value.liveSnapshot?.reinsRhythmCount ?: 0
+        val quality = simEngine?.triggerRhythmTap() ?: return
+        when (quality) {
+            "locked" -> {
+                soundEngine.playRhythmLockChime()
+                soundEngine.vibrateMs(28L)
+                soundEngine.announce(
+                    "Ritim kilitlendi! Safkan tam istediğin ideal tempoya oturdu!",
+                    priority = 6,
+                    excitement = 0.78f
+                )
+            }
+            "partial" -> {
+                if (prevPips >= 3) {
+                    soundEngine.playRhythmLockChime()
+                    soundEngine.vibrateMs(20L)
+                } else {
+                    soundEngine.playRhythmTick(prevPips.coerceIn(1, 5))
+                    soundEngine.vibrateMs(14L)
+                }
+            }
+            "perfect" -> {
+                soundEngine.playRhythmLockChime()
+                soundEngine.vibrateMs(22L)
+            }
+            "good" -> {
+                soundEngine.playRhythmTick(4)
+                soundEngine.vibrateMs(14L)
+            }
+            "short" -> {
+                soundEngine.playRhythmTick(2)
+                soundEngine.vibrateMs(10L)
+            }
+            else -> {
+                soundEngine.playRhythmTick(1)
+                soundEngine.vibrateMs(8L)
+            }
+        }
+    }
+
+    fun triggerLobbyHop() {
+        soundEngine.playLobbyHopChime()
+        soundEngine.vibrateMs(14L)
+        _uiState.update { it.copy(lobbyShowcaseHopTick = it.lobbyShowcaseHopTick + 1) }
+    }
+
+    fun setThrottleLevel(level: Float) {
+        simEngine?.setThrottleLevel(level)
+    }
+
     fun shiftLane(delta: Int) {
         simEngine?.requestLaneShift(delta)
         soundEngine.vibrateMs(8L)
@@ -525,13 +936,13 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
         simEngine?.requestLaneAnalog(deltaMeters)
     }
 
-    fun triggerWhip() {
-        val fb = simEngine?.triggerWhip() ?: return
+    fun triggerWhip(quality: Float = 1.0f) {
+        val fb = simEngine?.triggerWhip(quality) ?: return
         val tickNow = _uiState.value.liveSnapshot?.tick ?: 0
         when (fb) {
             WhipFeedback.MUKEMMEL -> {
                 soundEngine.playWhipChain(isPerfect = true)
-                soundEngine.vibrateMs(25L)
+                soundEngine.playHapticPerfectWhip()
                 _uiState.update { it.copy(lastWhipPulseTick = tickNow) }
             }
             WhipFeedback.IYI -> {
@@ -550,7 +961,7 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setRacePaused(paused: Boolean) {
         if (paused) {
-            simEngine?.setAccelerating(false)
+            simEngine?.resetManualInputs()
             soundEngine.updateRaceAudioLoops(0f, 0f, isPaused = true, isCooldown = false)
         }
         _uiState.update { it.copy(isRacePaused = paused) }
@@ -558,9 +969,29 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
 
     fun stopRace() {
         simJob?.cancel()
+        simJob = null
+        gateAudioJob?.cancel()
+        gateAudioJob = null
+        stretchAudioJob?.cancel()
+        stretchAudioJob = null
+        wireAudioJob?.cancel()
+        wireAudioJob = null
+        verdictAudioJob?.cancel()
+        verdictAudioJob = null
+        preparedGateKey = null
+        simEngine?.resetManualInputs()
         simEngine = null
         soundEngine.stopSpeech()
         soundEngine.stopRaceAudioLoops()
+        _uiState.update {
+            it.copy(
+                liveSnapshot = null,
+                isRacePaused = false,
+                showTuneOverlay = false,
+                aiGateAudioState = AiAudioUiState.Idle,
+                aiVerdictAudioState = AiAudioUiState.Idle
+            )
+        }
     }
 
     fun toggleMute() {
@@ -592,14 +1023,64 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
         soundEngine.playUiClick()
         val order = listOf(
             ArenaCameraMode.CHASE,
+            ArenaCameraMode.CHASE_WIDE,
             ArenaCameraMode.TV_BROADCAST,
             ArenaCameraMode.JOCKEY_FPV,
-            ArenaCameraMode.HELICAM
+            ArenaCameraMode.HELICAM,
+            ArenaCameraMode.ORBIT_360
         )
         _uiState.update { state ->
             val idx = order.indexOf(state.selectedCameraMode)
             val next = order[(idx + 1) % order.size]
             state.copy(selectedCameraMode = next)
+        }
+    }
+
+    fun setCameraMode(mode: ArenaCameraMode) {
+        soundEngine.playUiClick()
+        _uiState.update { it.copy(selectedCameraMode = mode) }
+    }
+
+    fun adjustOrbit360(deltaYawRad: Float, deltaPitchRad: Float) {
+        _uiState.update { state ->
+            val nextPitch = (state.orbitPitchRad + deltaPitchRad).coerceIn(0.08f, 1.18f)
+            val twoPi = (Math.PI * 2.0).toFloat()
+            val rawYaw = (state.orbitYawRad + deltaYawRad) % twoPi
+            val nextYaw = if (rawYaw < 0f) rawYaw + twoPi else rawYaw
+            state.copy(
+                orbitYawRad = nextYaw,
+                orbitPitchRad = nextPitch,
+                orbitAutoRotate = false
+            )
+        }
+    }
+
+    fun adjustOrbitZoom(deltaMeters: Float) {
+        _uiState.update { state ->
+            state.copy(orbitDistanceM = (state.orbitDistanceM + deltaMeters).coerceIn(3.0f, 13.5f))
+        }
+    }
+
+    fun setOrbitPreset(yawRad: Float, pitchRad: Float, distMeters: Float) {
+        soundEngine.playUiClick()
+        _uiState.update {
+            it.copy(
+                selectedCameraMode = ArenaCameraMode.ORBIT_360,
+                orbitYawRad = yawRad,
+                orbitPitchRad = pitchRad.coerceIn(0.08f, 1.18f),
+                orbitDistanceM = distMeters.coerceIn(3.0f, 13.5f),
+                orbitAutoRotate = false
+            )
+        }
+    }
+
+    fun toggleOrbitAutoRotate() {
+        soundEngine.playUiClick()
+        _uiState.update {
+            it.copy(
+                selectedCameraMode = ArenaCameraMode.ORBIT_360,
+                orbitAutoRotate = !it.orbitAutoRotate
+            )
         }
     }
 
@@ -682,11 +1163,41 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsRepo.updateSettings(transform) }
     }
 
+    fun resetSettingsToDefaults() {
+        soundEngine.playUiClick()
+        viewModelScope.launch {
+            settingsRepo.updateSettings { GameSettings() }
+        }
+        if (simEngine == null) {
+            _uiState.update {
+                it.copy(
+                    controlMode = JockeyControlMode.MANUEL,
+                    selectedCameraMode = ArenaCameraMode.CHASE
+                )
+            }
+        }
+    }
+
+    fun onRouteChanged(isRaceRouteActive: Boolean) {
+        currentRouteIsRaceActive = isRaceRouteActive
+        soundEngine.updateMenuMusic(!isRaceRouteActive)
+    }
+
+    fun refreshMenuMusicOnResume() {
+        soundEngine.updateMenuMusic(!currentRouteIsRaceActive)
+    }
+
     fun dismissTutorial() {
         _uiState.update { it.copy(tutorialDismissed = true) }
     }
 
     fun resolveLightingMode(): LightingMode {
+        when (_uiState.value.settings.lightingPreference) {
+            LightingPreference.DAY -> return LightingMode.DAY
+            LightingPreference.SUNSET -> return LightingMode.SUNSET
+            LightingPreference.NIGHT -> return LightingMode.NIGHT
+            LightingPreference.OTOMATIK -> Unit
+        }
         val hip = _uiState.value.selectedHippodrome
         val race = _uiState.value.selectedRace
         if (hip?.isNightRace == true) return LightingMode.NIGHT
@@ -701,6 +1212,10 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         simJob?.cancel()
+        gateAudioJob?.cancel()
+        stretchAudioJob?.cancel()
+        wireAudioJob?.cancel()
+        verdictAudioJob?.cancel()
         soundEngine.release()
     }
 }

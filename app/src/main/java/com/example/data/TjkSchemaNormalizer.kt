@@ -177,7 +177,23 @@ object TjkSchemaNormalizer {
                     scratchReason = scratchReason,
                     style = com.example.domain.RaceStyle.ORTA
                 )
-                runners.add(tempRunner.copy(style = HorseScoringEngine.inferRaceStyle(tempRunner)))
+                val inferredStyle = HorseScoringEngine.inferRaceStyle(
+                    runner = tempRunner,
+                    distanceMeters = distance,
+                    surface = surface,
+                    fieldSize = runnersArr.length().coerceAtLeast(4)
+                )
+                runners.add(
+                    tempRunner.copy(
+                        style = inferredStyle,
+                        abilities = HorseScoringEngine.deriveAbilities(
+                            runner = tempRunner,
+                            style = inferredStyle,
+                            distanceMeters = distance,
+                            surface = surface
+                        )
+                    )
+                )
             }
 
             val rawRace = Race(

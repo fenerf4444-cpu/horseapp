@@ -85,6 +85,28 @@ fun HippodromeSelectScreen(
             ) {
                 item { ProvenanceBanner(state.programProvenance) }
 
+                if (state.hippodromes.isEmpty()) {
+                    item {
+                        GlassCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier.padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = if (state.isLoadingProgram) "Hipodrom Programı Yükleniyor..." else "Bugün İçin Koşu Programı Bulunamadı",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = ArenaGold
+                                )
+                                Text(
+                                    text = "Ana ekrandan tarih seçebilir veya Çevrimdışı TJK Programı ile hemen yarışa katılabilirsiniz.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
                 items(state.hippodromes.size) { idx ->
                     val hip = state.hippodromes[idx]
                     GlassCard(

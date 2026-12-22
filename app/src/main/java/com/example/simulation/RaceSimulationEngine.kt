@@ -2,8 +2,11 @@ package com.example.simulation
 
 import com.example.data.RacecourseCatalog
 import com.example.data.TjkDemoFixtures
+import com.example.domain.DifficultyPreset
+import com.example.domain.HorseAbility
 import com.example.domain.HorseBreed
 import com.example.domain.Race
+import com.example.domain.RaceStyle
 import com.example.domain.RacecourseProfile
 import com.example.domain.Runner
 import com.example.domain.SurfaceType
@@ -47,6 +50,22 @@ enum class HorseSubState(val labelTr: String) {
     FADING("Kesiliyor"),
     SPRINT("Sprint")
 }
+
+enum class HorseAnimState(val jsKey: String) {
+    GATE_BREAK("gate_break"),
+    CANTER("canter"),
+    GALLOP("gallop"),
+    SPRINT("sprint"),
+    FATIGUED("fatigued"),
+    COOLDOWN("cooldown")
+}
+
+data class HorseMorphology(
+    val bodyLengthScale: Float = 1.0f,
+    val withersHeightScale: Float = 1.0f,
+    val shoulderMuscleScale: Float = 1.0f,
+    val strideFrequencyBias: Float = 1.0f
+)
 
 enum class RacePhase(val index: Int, val labelTr: String) {
     START(0, "Start ve Çıkış"),
@@ -94,7 +113,8 @@ data class PlayerInputFrame(
     val accelerating: Boolean,
     val targetLaneOffset: Float,
     val whipPressed: Boolean,
-    val mode: JockeyControlMode
+    val mode: JockeyControlMode,
+    val throttleLevel: Float = 0.55f
 )
 
 /**
@@ -216,12 +236,12 @@ data class SimTuningConfig(
     val accScale: Float = 1.05f,        // A: 1.0 .. 1.3
     val assist: Float = 0.55f,          // Y: 0.0 .. 1.0 lane centering assist
     val cornerALat: Float = 3.2f,       // m/s²
-    val a0: Float = 3.4f,               // m/s² start acceleration
+    val a0: Float = 4.5f,               // m/s² start acceleration
     val aBrake: Float = 4.5f,           // m/s² braking
-    val gain: Float = 4.0f,             // speed P-controller gain
-    val vnMax: Float = 3.5f,            // max lateral speed m/s
-    val anMax: Float = 8.0f,            // max lateral accel m/s²
-    val laneLoss: Float = 0.03f,
+    val gain: Float = 5.4f,             // speed P-controller gain
+    val vnMax: Float = 4.6f,            // max lateral speed m/s
+    val anMax: Float = 13.5f,           // max lateral accel m/s²
+    val laneLoss: Float = 0.085f,       // lateral lane-change speed drag
     val dMin: Float = 112f,             // anaerobic D' min (m)
     val dMax: Float = 175f,             // anaerobic D' max (m)
     val recoverK: Float = 0.72f,
@@ -229,14 +249,19 @@ data class SimTuningConfig(
     val strideSlope: Float = 0.01316f   // Hz per km/h above 45
 )
 
-data class SurfaceGripSpeed(val grip: Float, val speed: Float)
+data class SurfaceGripSpeed(
+    val grip: Float,
+    val speed: Float,
+    val staminaDrainMult: Float = 1.0f,
+    val accelMult: Float = 1.0f
+)
 
 object SimConfig {
     const val SIM_HZ = 120
     const val DT: Float = 1f / SIM_HZ
     const val MAX_FRAME_SEC = 0.1f
     const val WHIP_MAX_CHARGES = 5
-    const val WHIP_COOLDOWN_SEC = 1.6f
+    const val WHIP_COOLDOWN_SEC = 1.25f
     const val FLOW_ACTIVATION_SEC = 3.0f
     const val HORSE_LEN = 2.4f
     const val HORSE_W = 0.7f
@@ -249,21 +274,22 @@ object SimConfig {
     fun surfaceMatrix(surface: SurfaceType, cond: TrackCondition): SurfaceGripSpeed {
         return when (surface) {
             SurfaceType.CIM, SurfaceType.UNKNOWN -> when (cond) {
-                TrackCondition.IYI -> SurfaceGripSpeed(1.00f, 1.000f)
-                TrackCondition.NEMLI -> SurfaceGripSpeed(0.92f, 0.985f)
-                TrackCondition.YUMUSAK -> SurfaceGripSpeed(0.90f, 0.975f)
-                TrackCondition.AGIR -> SurfaceGripSpeed(0.78f, 0.940f)
+                TrackCondition.IYI -> SurfaceGripSpeed(1.00f, 1.000f, staminaDrainMult = 0.98f, accelMult = 1.02f)
+                TrackCondition.NEMLI -> SurfaceGripSpeed(0.91f, 0.982f, staminaDrainMult = 1.08f, accelMult = 0.96f)
+                TrackCondition.YUMUSAK -> SurfaceGripSpeed(0.90f, 0.975f, staminaDrainMult = 1.14f, accelMult = 0.93f)
+                TrackCondition.AGIR -> SurfaceGripSpeed(0.78f, 0.938f, staminaDrainMult = 1.24f, accelMult = 0.87f)
             }
             SurfaceType.KUM -> when (cond) {
-                TrackCondition.IYI -> SurfaceGripSpeed(0.95f, 0.985f)
-                TrackCondition.NEMLI -> SurfaceGripSpeed(1.02f, 1.000f)
-                TrackCondition.YUMUSAK -> SurfaceGripSpeed(0.86f, 0.965f)
-                TrackCondition.AGIR -> SurfaceGripSpeed(0.78f, 0.940f)
+                TrackCondition.IYI -> SurfaceGripSpeed(0.95f, 0.985f, staminaDrainMult = 1.00f, accelMult = 1.01f)
+                TrackCondition.NEMLI -> SurfaceGripSpeed(1.02f, 1.000f, staminaDrainMult = 1.04f, accelMult = 1.00f)
+                TrackCondition.YUMUSAK -> SurfaceGripSpeed(0.86f, 0.965f, staminaDrainMult = 1.15f, accelMult = 0.92f)
+                TrackCondition.AGIR -> SurfaceGripSpeed(0.78f, 0.938f, staminaDrainMult = 1.26f, accelMult = 0.86f)
             }
             SurfaceType.SENTETIK -> when (cond) {
-                TrackCondition.IYI, TrackCondition.NEMLI -> SurfaceGripSpeed(0.97f, 0.995f)
-                TrackCondition.YUMUSAK -> SurfaceGripSpeed(0.92f, 0.980f)
-                TrackCondition.AGIR -> SurfaceGripSpeed(0.85f, 0.960f)
+                TrackCondition.IYI -> SurfaceGripSpeed(0.97f, 0.995f, staminaDrainMult = 0.99f, accelMult = 1.01f)
+                TrackCondition.NEMLI -> SurfaceGripSpeed(0.95f, 0.990f, staminaDrainMult = 1.03f, accelMult = 0.98f)
+                TrackCondition.YUMUSAK -> SurfaceGripSpeed(0.92f, 0.980f, staminaDrainMult = 1.10f, accelMult = 0.95f)
+                TrackCondition.AGIR -> SurfaceGripSpeed(0.85f, 0.958f, staminaDrainMult = 1.16f, accelMult = 0.92f)
             }
         }
     }
@@ -309,10 +335,28 @@ data class HorseSimState(
     val finishTimeSeconds: Float?,
     val rank: Int,
     val effectiveQuality: Float = 0.55f,
-    val startLuckPercent: Int = 0
+    val startLuckPercent: Int = 0,
+    val styleFitScore: Float = 1.0f,
+    val styleSynergyCharge: Float = 0f,
+    val isStyleRestless: Boolean = false,
+    val balanceScore: Float = 1.0f,
+    val inSweetSpot: Boolean = false,
+    val balanceOffset: Float = 0f,
+    val finalSpurCharge: Float = 0f,
+    val paceGaugeFraction: Float = 0.5f,
+    val activeAbilityLabels: List<String> = emptyList(),
+    val animState: HorseAnimState = HorseAnimState.GALLOP,
+    val curvature: Float = 0f,
+    val headYawRad: Float = 0f,
+    val isCheckingRein: Boolean = false,
+    val whipSide: String = "right",
+    val duelIntensity: Float = 0f,
+    val morphology: HorseMorphology = HorseMorphology(),
+    val steerInput: Float = 0f
 ) {
     val speedKmh: Float get() = speedMps * 3.6f
     val staminaFraction: Float get() = (anaerobicD / anaerobicDMax.coerceAtLeast(1f)).coerceIn(0f, 1f)
+    val isDrafting: Boolean get() = draftBonus > 0.008f
 }
 
 data class SimulationSnapshot(
@@ -329,6 +373,8 @@ data class SimulationSnapshot(
     val currentPhase: RacePhase,
     val targetSpeedMps: Float,
     val greenBandHalfWidthMps: Float,
+    val idealSpeedMinKmh: Float = 48f,
+    val idealSpeedMaxKmh: Float = 56f,
     val tempoZone: TempoZone,
     val tempoScore: Int,
     val greenTimeRatio: Float,
@@ -349,10 +395,49 @@ data class SimulationSnapshot(
     val isFinished: Boolean,
     val isSlowMoPhotoFinish: Boolean,
     val isFinal30mPhotoZone: Boolean = false,
+    val isPhotoFreezeFrame: Boolean = false,
     val isPostFinishCooldown: Boolean = false,
     val photoMarginSeconds: Float,
-    val replayFrames: List<PlayerInputFrame>
-)
+    val lockedThrottleLevel: Float = 0.55f,
+    val idealThrottleMin: Float = 0.44f,
+    val idealThrottleMax: Float = 0.68f,
+    val sweetSpotMin: Float = 0.38f,
+    val sweetSpotMax: Float = 0.58f,
+    val reinsHeld: Boolean = false,
+    val reinsRhythmCount: Int = 0,
+    val rhythmReady: Boolean = false,
+    val rhythmLockActive: Boolean = false,
+    val rhythmLockRemainingSec: Float = 0f,
+    val rhythmProgress: Float = 50f,
+    val rhythmSpeedMult: Float = 1f,
+    val rhythmHarmony: Int = 75,
+    val rhythmStreak: Int = 0,
+    val rhythmAttempts: Int = 0,
+    val rhythmLastQuality: String = "none",
+    val whipSide: String = "right",
+    val sameSideWhipWarn: Boolean = false,
+    val raceScenarioLabelTr: String = "Klasik Derbi",
+    val idealRankRangeLabelTr: String = "",
+    val difficultyPreset: DifficultyPreset = DifficultyPreset.DENGELI,
+    val trackCondition: TrackCondition = TrackCondition.IYI,
+    val replayFrames: List<PlayerInputFrame>,
+    val whipSpookTimer: Float = 0f,
+    val superSpurtTimer: Float = 0f,
+    val consecutivePerfectWhips: Int = 0,
+    val lastWhipQuality: Float = 0f,
+    val whipSpamTriggerTick: Int = -1,
+    val activeSteerInput: Float = 0f
+) {
+    val isWhipSpooked: Boolean get() = whipSpookTimer > 0f
+    val isSuperSpurtActive: Boolean get() = superSpurtTimer > 0f
+}
+
+private enum class TjkRaceScenario(val labelTr: String, val introCallTr: String) {
+    DUEL_TEMPO("Ön Tempo Düellosu", "Önde birden fazla kaçak at var, sert bir tempo düellosu bekleniyor!"),
+    YAVAS_TAKTIK("Taktiksel Ağır Tempo", "Koşuda kaçak yok, ağır taktik tempo son 400 metrede patlayacak!"),
+    AGIR_PIST("Ağır Pist Dayanıklılığı", "Zemin şartları zorlu, enerjisini koruyan safkanlar son düzlükte ayakta kalacak!"),
+    KLASIK_DERBI("Yüksek Rekabet Derbisi", "TJK form ve jokey kalitesi denk, taktik sürüş belirleyici olacak!")
+}
 
 class RaceSimulationEngine(
     val race: Race,
@@ -362,13 +447,23 @@ class RaceSimulationEngine(
     private val track: OvalTrack = OvalTrack(),
     private var tuning: SimTuningConfig = SimTuningConfig(),
     private val simplifiedDifficulty: Boolean = false,
+    private val difficultyPreset: DifficultyPreset = if (simplifiedDifficulty) DifficultyPreset.RAHAT else DifficultyPreset.DENGELI,
     private val startReactionScore: Float = 0.7f,
     private val timeCalibFactor: Float = 1.0f
 ) {
     private val rng = Mulberry32(seed)
     private val runners = race.activeRunners
     private val laneCount = runners.size.coerceIn(4, 14)
-    private val surfaceSpecs = SimConfig.surfaceMatrix(race.surface, race.trackCondition)
+    @Volatile
+    private var activeTrackCondition: TrackCondition = race.trackCondition
+    @Volatile
+    private var pendingTrackCondition: TrackCondition? = null
+    @Volatile
+    private var surfaceSpecs = SimConfig.surfaceMatrix(race.surface, activeTrackCondition)
+    private val effectiveDifficulty = if (simplifiedDifficulty) DifficultyPreset.RAHAT else difficultyPreset
+    private var raceScenario: TjkRaceScenario
+    private val ekuriRabbitIds: Set<String>
+    private val aiWhipCounts = mutableMapOf<String, Int>()
 
     private var tick = 0
     private var elapsedSeconds = 0f
@@ -377,6 +472,18 @@ class RaceSimulationEngine(
 
     // Player inputs (stamped by tick)
     private var accelerating = false
+    private var reinsHeld = false
+    private var steerHoldDir = 0
+    private var continuousSteerInput = 0f
+    private var useContinuousSteer = false
+    private var playerLatSpringAcc = 0f
+    private var rideThrottleActive = false
+    private var reinsRhythmCount = 0
+    private var rhythmTapWindowTimer = 0f
+    private var rhythmLockTimer = 0f
+    private var rhythmTargetLevel = 0.56f
+    private var whipBalanceImpulse = 0f
+    private var lockedThrottleLevel = 0.56f
     private var playerTargetLaneN: Float
     private var playerVTargetMps: Float
     private var whipCharges = SimConfig.WHIP_MAX_CHARGES
@@ -385,6 +492,24 @@ class RaceSimulationEngine(
     private var lastWhipFeedback = WhipFeedback.NONE
     private var whipFeedbackTimer = 0f
     private var perfectWhipCount = 0
+    private var consecutivePerfectWhips = 0
+    private var superSpurtTimer = 0f
+    private var whipSpookTimer = 0f
+    private var lastWhipQuality = 0f
+    private var whipSpamTriggerTick = -1
+    private val missWhipTimestamps = ArrayDeque<Float>()
+    private var rhythmCyclePhase = 0.25f
+    private var rhythmCadenceBoost = 0f
+    private var rhythmCadenceDecayTimer = 0f
+    private var rhythmStreak = 0
+    private var rhythmAttempts = 0
+    private var rhythmLastQuality = "none"
+    private var rhythmQualityTimer = 0f
+    private var rhythmBurstBonusGain = 0f
+    private var rhythmBurstMaxTimer = 1f
+    private var lastWhipSide = "right"
+    private var sameSideWhipWarn = false
+    private var sameSideWarnTimer = 0f
 
     // Tempo & Flow
     private var greenTicks = 0
@@ -396,8 +521,9 @@ class RaceSimulationEngine(
     private var wasBoxedIn = false
     private val perfectStart = startReactionScore >= 0.85f
 
-    // Event deduplication
+    // Event deduplication & live TV call queue
     private val firedEventIds = mutableSetOf<String>()
+    private val pendingManualEvents = mutableListOf<RaceEvent>()
     private var lastLeaderId: String? = null
     private var lastPhase = RacePhase.START
     private var slowMoRemaining = 0f
@@ -408,9 +534,32 @@ class RaceSimulationEngine(
     private var replaySource: List<PlayerInputFrame>? = null
 
     private var lastLeaderAnnounceTick = -999
+    private var lastTop5CallTick = -420
+    private var whipCallVariationIndex = 0
     private var prevPlayerRank = 99
 
     init {
+        val frontCount = runners.count { it.style == RaceStyle.KACAK }
+        val closerCount = runners.count { it.style == RaceStyle.BEKLEME || it.style == RaceStyle.SURATLI_KAPANIS }
+        raceScenario = when {
+            race.trackCondition == TrackCondition.AGIR || race.trackCondition == TrackCondition.YUMUSAK -> TjkRaceScenario.AGIR_PIST
+            frontCount >= 2 -> TjkRaceScenario.DUEL_TEMPO
+            frontCount == 0 && closerCount >= (runners.size / 2) -> TjkRaceScenario.YAVAS_TAKTIK
+            else -> TjkRaceScenario.KLASIK_DERBI
+        }
+        ekuriRabbitIds = runners
+            .filter { it.ekuriGroup != null }
+            .groupBy { it.ekuriGroup!! }
+            .values
+            .filter { it.size >= 2 }
+            .mapNotNull { mates ->
+                val sorted = mates.sortedByDescending { it.scoring?.powerScore ?: 50 }
+                val candidate = sorted.last()
+                if (candidate.compoundId != playerRunnerId &&
+                    (candidate.style == RaceStyle.KACAK || candidate.style == RaceStyle.ON_GRUP)
+                ) candidate.compoundId else null
+            }
+            .toSet()
         val startS = track.wrap(track.finishS - race.distanceMeters.toFloat())
         val (ortaRange, duzRange, startRange) = when (race.breed) {
             HorseBreed.ARAP -> Triple(46.5f to 49.5f, 54.0f to 58.5f, 42.0f to 46.0f)
@@ -419,9 +568,13 @@ class RaceSimulationEngine(
 
         horses = runners.mapIndexed { idx, r ->
             val baseQuality = ((r.scoring?.powerScore ?: 55) / 100f).coerceIn(0f, 1f)
+            // TJK surface & recent form edge (rewards horses suited to today's surface/condition & winning form)
+            val surfContrib = r.scoring?.featureContributions?.get("Pist Uyumu") ?: 0f
+            val formContrib = r.scoring?.featureContributions?.get("Son 6 Form") ?: 0f
+            val tjkAffinityBonus = ((surfContrib + formContrib) * 0.035f).coerceIn(-0.04f, 0.05f)
             // ±20% start-of-race luck factor applied to algorithmic horse quality
             val luckFactor = (rng.nextGaussian() * 0.085f).coerceIn(-0.20f, 0.20f)
-            val effectiveQuality = (baseQuality * (1f + luckFactor)).coerceIn(0.08f, 1.05f)
+            val effectiveQuality = ((baseQuality + tjkAffinityBonus) * (1f + luckFactor)).coerceIn(0.08f, 1.05f)
             val luckPct = (luckFactor * 100f).roundToInt()
 
             val vOrta = lerp(ortaRange.first, ortaRange.second, effectiveQuality) / 3.6f
@@ -439,8 +592,28 @@ class RaceSimulationEngine(
             val gate = r.startBox.coerceIn(1, laneCount)
             val n0 = (0.6f + (gate - 1) * 1.15f).coerceIn(0.6f, track.widthW - 0.6f)
             val isPlayer = r.compoundId == playerRunnerId
-            val kickV = if (isPlayer) vStart * (0.45f + startReactionScore * 0.40f) else vStart * (0.48f + rng.nextFloat() * 0.34f)
+            val styleStartMult = when (r.style) {
+                RaceStyle.KACAK -> 1.12f
+                RaceStyle.ON_GRUP -> 1.05f
+                RaceStyle.ORTA -> 1.00f
+                RaceStyle.BEKLEME -> 0.94f
+                RaceStyle.SURATLI_KAPANIS -> 0.91f
+            }
+            val startRocketMult = if (HorseAbility.START_ROKETI in r.abilities) 1.055f else 1.0f
+            val kickV = if (isPlayer) {
+                vStart * (0.46f + startReactionScore * 0.42f) * (0.94f + 0.08f * styleStartMult) * startRocketMult
+            } else {
+                vStart * (0.46f + rng.nextFloat() * 0.34f) * styleStartMult * startRocketMult
+            }
             val pose = track.pose(startS, n0)
+            val morphRng = Mulberry32(Mulberry32.hash32(r.compoundId) xor 0x5A17C3L)
+            val isArab = race.breed == HorseBreed.ARAP
+            val morph = HorseMorphology(
+                bodyLengthScale = (if (isArab) 0.96f else 1.04f) + (morphRng.nextFloat() - 0.5f) * 0.08f,
+                withersHeightScale = (if (isArab) 0.98f else 1.02f) + (morphRng.nextFloat() - 0.5f) * 0.06f,
+                shoulderMuscleScale = (if (isArab) 0.97f else 1.01f) + (morphRng.nextFloat() - 0.5f) * 0.08f,
+                strideFrequencyBias = 0.95f + morphRng.nextFloat() * 0.10f
+            )
 
             HorseSimState(
                 runner = r,
@@ -470,7 +643,7 @@ class RaceSimulationEngine(
                 subState = HorseSubState.NORMAL,
                 stridePhase = rng.nextFloat(),
                 prevStridePhase = 0f,
-                strideFreqHz = tuning.f45,
+                strideFreqHz = tuning.f45 * morph.strideFrequencyBias,
                 strideLengthM = 5.8f,
                 strideCount = 0,
                 whipTimer = 0f,
@@ -481,7 +654,10 @@ class RaceSimulationEngine(
                 finishTimeSeconds = null,
                 rank = idx + 1,
                 effectiveQuality = effectiveQuality,
-                startLuckPercent = luckPct
+                startLuckPercent = luckPct,
+                animState = HorseAnimState.GATE_BREAK,
+                curvature = pose.curvature,
+                morphology = morph
             )
         }.toMutableList()
 
@@ -501,17 +677,260 @@ class RaceSimulationEngine(
     }
 
     fun setAccelerating(pressed: Boolean) {
-        if (replaySource == null) accelerating = pressed
+        if (replaySource == null) {
+            rideThrottleActive = false
+            accelerating = pressed
+            if (pressed) {
+                reinsHeld = false
+                rhythmLockTimer = 0f
+                if (lockedThrottleLevel < 0.82f) {
+                    lockedThrottleLevel = 0.88f
+                }
+            }
+        }
+    }
+
+    fun setReinsHeld(held: Boolean) {
+        if (replaySource == null) {
+            rideThrottleActive = false
+            reinsHeld = held
+            if (held) {
+                accelerating = false
+                rhythmLockTimer = 0f
+            }
+        }
+    }
+
+    fun setRideThrottle(throttle: Float, reinsHeld: Boolean) {
+        if (replaySource == null) {
+            rideThrottleActive = true
+            accelerating = false
+            this.reinsHeld = reinsHeld
+            if (reinsHeld) {
+                rhythmLockTimer = 0f
+            }
+            lockedThrottleLevel = throttle.coerceIn(0f, 1f)
+        }
+    }
+
+    fun setSteerInput(steer: Float) {
+        if (replaySource == null) {
+            continuousSteerInput = steer.coerceIn(-1f, 1f)
+            useContinuousSteer = true
+        }
+    }
+
+    fun resetManualInputs() {
+        val hadRideThrottle = rideThrottleActive
+        accelerating = false
+        reinsHeld = false
+        steerHoldDir = 0
+        continuousSteerInput = 0f
+        rideThrottleActive = false
+        if (hadRideThrottle) {
+            val p = horses.firstOrNull { it.isPlayer }
+            if (p != null) {
+                lockedThrottleLevel = OneHandGestureInterpreter.naturalThrottle(p.runner.style)
+            }
+        }
+    }
+
+    fun setSteerHold(dir: Int) {
+        if (replaySource == null) {
+            useContinuousSteer = false
+            steerHoldDir = dir.coerceIn(-1, 1)
+        }
+    }
+
+    /**
+     * Quick-tapping Reins charges the left RİTİM bar (1..5), nudges pace smoothly without braking,
+     * and extends active Tempo Lock when already locked.
+     */
+    fun tapReinsRhythm(): Int {
+        if (replaySource != null) return reinsRhythmCount
+        rideThrottleActive = false
+        if (rhythmLockTimer <= 0f && reinsRhythmCount < 5) {
+            reinsRhythmCount = (reinsRhythmCount + 1).coerceAtMost(5)
+        }
+        rhythmTapWindowTimer = 4.5f
+        rhythmCadenceBoost = (rhythmCadenceBoost + 0.28f).coerceAtMost(1.45f)
+        rhythmCadenceDecayTimer = 1.25f
+        // Quick tap on DİZGİN builds forward rhythm cleanly without braking
+        reinsHeld = false
+        val player = horses.firstOrNull { it.isPlayer }
+        val progressRatio = if (player != null) (player.distanceMeters / max(1, race.distanceMeters)).coerceIn(0f, 1f) else 0.5f
+        val (swMin, swMax, _) = computeStyleThrottleGuide(player?.runner?.style ?: RaceStyle.ORTA, progressRatio, laneCount)
+        val cap = if (progressRatio >= 0.68f) 0.96f else (swMax + 0.08f).coerceAtMost(0.94f)
+        if (lockedThrottleLevel < cap) {
+            lockedThrottleLevel = (lockedThrottleLevel + 0.065f).coerceAtMost(cap)
+        }
+        if (lockedThrottleLevel < swMin) {
+            lockedThrottleLevel = (lockedThrottleLevel + 0.045f).coerceAtMost(swMin + 0.06f)
+        }
+        if (player != null) {
+            playerVTargetMps = min(player.topSpeedMps, playerVTargetMps + 0.20f)
+        }
+        // Maintain & slightly sharpen Tempo Lock while tapping rhythmically
+        if (rhythmLockTimer > 0f) {
+            rhythmLockTimer = min(10.0f, rhythmLockTimer + 1.4f)
+            rhythmTargetLevel = (rhythmTargetLevel + 0.025f).coerceAtMost(cap)
+            lockedThrottleLevel = lerp(lockedThrottleLevel, rhythmTargetLevel, 0.5f)
+        }
+        return reinsRhythmCount
+    }
+
+    fun isRhythmReadyToLock(): Boolean =
+        replaySource == null && rhythmLockTimer <= 0f && reinsRhythmCount >= 5
+
+    /**
+     * Interactive orbital RİTİM button tap:
+     * - When bar is 5/5 charged -> full Tempo Lock + peak proportional burst ("locked").
+     * - When bar is 1..4/5 charged -> consumes charge for proportional acceleration burst ("partial").
+     * - When bar is 0/5 -> orbital cadence sync ("perfect"/"good"/"short"/"early").
+     */
+    fun triggerRhythmTap(): String {
+        if (replaySource != null) return "none"
+        rhythmAttempts++
+        rhythmQualityTimer = 1.6f
+        val chargeBefore = reinsRhythmCount
+        if (chargeBefore >= 5) {
+            activateRhythmPace()
+            rhythmStreak++
+            rhythmLastQuality = "perfect"
+            return "locked"
+        }
+        if (chargeBefore in 1..4) {
+            activateRhythmPace()
+            if (chargeBefore >= 3) rhythmStreak++
+            rhythmLastQuality = if (chargeBefore >= 3) "good" else "short"
+            return "partial"
+        }
+        val pct = (rhythmCyclePhase * 100f).coerceIn(0f, 100f)
+        val playerIdx = horses.indexOfFirst { it.isPlayer }
+        val player = if (playerIdx >= 0) horses[playerIdx] else null
+        val progressRatio = if (player != null) (player.distanceMeters / max(1, race.distanceMeters)).coerceIn(0f, 1f) else 0.5f
+        val (swMin, swMax, _) = computeStyleThrottleGuide(player?.runner?.style ?: RaceStyle.ORTA, progressRatio, laneCount)
+        val swCenter = (swMin + swMax) * 0.5f
+
+        val quality = when {
+            pct >= 82f -> {
+                rhythmStreak++
+                lockedThrottleLevel = lerp(lockedThrottleLevel, swCenter, 0.58f)
+                if (rhythmLockTimer > 0f) {
+                    rhythmLockTimer = min(10.0f, rhythmLockTimer + 2.4f)
+                    rhythmTargetLevel = lerp(rhythmTargetLevel, swCenter, 0.45f)
+                }
+                if (playerIdx >= 0) {
+                    val h = horses[playerIdx]
+                    horses[playerIdx] = h.copy(
+                        anaerobicD = min(h.anaerobicDMax, h.anaerobicD + 2.6f),
+                        balanceScore = (h.balanceScore + 0.06f).coerceIn(0.25f, 1f),
+                        styleSynergyCharge = (h.styleSynergyCharge + 0.08f).coerceIn(0f, 1f)
+                    )
+                }
+                "perfect"
+            }
+            pct >= 64f -> {
+                rhythmStreak++
+                lockedThrottleLevel = lerp(lockedThrottleLevel, swCenter, 0.38f)
+                if (rhythmLockTimer > 0f) {
+                    rhythmLockTimer = min(10.0f, rhythmLockTimer + 1.5f)
+                }
+                if (playerIdx >= 0) {
+                    val h = horses[playerIdx]
+                    horses[playerIdx] = h.copy(
+                        anaerobicD = min(h.anaerobicDMax, h.anaerobicD + 1.4f),
+                        balanceScore = (h.balanceScore + 0.03f).coerceIn(0.25f, 1f)
+                    )
+                }
+                "good"
+            }
+            pct >= 36f -> {
+                rhythmStreak = 0
+                lockedThrottleLevel = lerp(lockedThrottleLevel, swCenter, 0.18f)
+                "short"
+            }
+            else -> {
+                rhythmStreak = 0
+                "early"
+            }
+        }
+        rhythmLastQuality = quality
+        rhythmCyclePhase = 0.08f
+        return quality
+    }
+
+    /**
+     * Consumes the current Rhythm charge (1..5/5) and boosts the horse proportionally to bar fill;
+     * 0/5 returns false (requiring at least 1 DİZGİN tap to charge the bar).
+     */
+    fun activateRhythmPace(): Boolean {
+        if (replaySource != null || reinsRhythmCount <= 0) return false
+        val idx = horses.indexOfFirst { it.isPlayer }
+        if (idx < 0) return false
+        val player = horses[idx]
+        val fillFrac = (reinsRhythmCount / 5f).coerceIn(0.2f, 1.0f)
+        val progressRatio = (player.distanceMeters / max(1, race.distanceMeters)).coerceIn(0f, 1f)
+        val (swMin, swMax, _) = computeStyleThrottleGuide(player.runner.style, progressRatio, laneCount)
+        val swCenter = (swMin + swMax) * 0.5f
+
+        val alignedThrottle = if (reinsRhythmCount >= 5) {
+            if (lockedThrottleLevel in (swMin - 0.04f)..(swMax + 0.04f)) {
+                lockedThrottleLevel.coerceIn(swMin, swMax)
+            } else {
+                swCenter
+            }
+        } else {
+            val nudged = lockedThrottleLevel + 0.07f * fillFrac
+            lerp(nudged, swCenter, 0.35f + 0.45f * fillFrac).coerceIn(0.22f, 0.96f)
+        }
+        rhythmTargetLevel = alignedThrottle
+        lockedThrottleLevel = alignedThrottle
+
+        // Proportional acceleration kick & temporary rhythm burst scaling cleanly from 1/5 to 5/5!
+        val immediateKickMps = 0.24f + fillFrac * 0.96f
+        val lockDur = if (reinsRhythmCount >= 5) 8.0f else (2.2f + fillFrac * 4.2f)
+        rhythmBurstBonusGain = 0.012f + fillFrac * 0.046f
+        rhythmBurstMaxTimer = lockDur
+        rhythmLockTimer = lockDur
+        reinsRhythmCount = 0
+        rhythmTapWindowTimer = 0f
+        reinsHeld = false
+        accelerating = false
+
+        val burstSpeedCap = player.topSpeedMps * (1f + rhythmBurstBonusGain)
+        playerVTargetMps = min(burstSpeedCap, max(playerVTargetMps, player.speedMps + immediateKickMps * 0.9f))
+        horses[idx] = player.copy(
+            speedMps = min(burstSpeedCap, player.speedMps + immediateKickMps),
+            isStyleRestless = false,
+            balanceScore = (player.balanceScore + 0.05f + 0.07f * fillFrac).coerceIn(0.25f, 1f),
+            balanceOffset = player.balanceOffset * (1f - 0.65f * fillFrac)
+        )
+        return true
+    }
+
+    fun setThrottleLevel(level: Float) {
+        if (replaySource == null) {
+            rideThrottleActive = false
+            lockedThrottleLevel = level.coerceIn(0f, 1f)
+            accelerating = false
+            reinsHeld = false
+            if (rhythmLockTimer > 0f) {
+                rhythmTargetLevel = lockedThrottleLevel
+            }
+        }
     }
 
     fun requestLaneShift(delta: Int) {
         if (replaySource == null && controlMode != JockeyControlMode.AI_OTOMATIK) {
+            useContinuousSteer = false
             playerTargetLaneN = (playerTargetLaneN + delta * 1.15f).coerceIn(0.6f, track.widthW - 0.6f)
         }
     }
 
     fun requestLaneAnalog(deltaN: Float) {
         if (replaySource == null && controlMode != JockeyControlMode.AI_OTOMATIK) {
+            useContinuousSteer = false
             playerTargetLaneN = (playerTargetLaneN + deltaN).coerceIn(0.6f, track.widthW - 0.6f)
         }
     }
@@ -520,77 +939,211 @@ class RaceSimulationEngine(
         controlMode = mode
     }
 
-    fun triggerWhip(): WhipFeedback {
-        if (replaySource != null) return WhipFeedback.NONE
-        return executeWhipInternal(null)
+    fun setWeatherCondition(cond: TrackCondition) {
+        pendingTrackCondition = cond
+        if (cond != activeTrackCondition) {
+            activeTrackCondition = cond
+            surfaceSpecs = SimConfig.surfaceMatrix(race.surface, cond)
+            if (tick > 15) {
+                val msg = when (cond) {
+                    TrackCondition.IYI -> "Güneş açtı! Pist zemini hızlanıyor, safkanlar tam tempo basıyor."
+                    TrackCondition.NEMLI -> "Yağmur başladı! Islak zeminde viraj dengesi önem kazanıyor."
+                    TrackCondition.YUMUSAK -> "Zemin yumuşadı, tutuş ve tempo dengesi değişiyor."
+                    TrackCondition.AGIR -> "Şiddetli yağış pisti ağır çamura çevirdi! Enerji tüketimi yükseliyor."
+                }
+                pendingManualEvents.add(
+                    RaceEvent(
+                        id = "WEATHER_${cond.name}_$tick",
+                        type = RaceEventType.PHASE_CHANGE,
+                        messageTr = msg,
+                        priority = 6
+                    )
+                )
+            }
+        }
     }
 
-    private fun executeWhipInternal(outEvents: MutableList<RaceEvent>?): WhipFeedback {
-        if (whipCharges <= 0 || whipCooldown > 0f) return WhipFeedback.NONE
+    fun triggerWhip(quality: Float = 1.0f): WhipFeedback {
+        if (replaySource != null) return WhipFeedback.NONE
+        return executeWhipInternal(null, quality)
+    }
+
+    private fun executeWhipInternal(outEvents: MutableList<RaceEvent>?, quality: Float = 1.0f): WhipFeedback {
         val idx = horses.indexOfFirst { it.isPlayer }
         if (idx < 0) return WhipFeedback.NONE
         val player = horses[idx]
         val remaining = race.distanceMeters - player.distanceMeters
+        val q = quality.coerceIn(0f, 1f)
 
-        val inFinalStretch = remaining <= 450f
-        val rhythmHit = abs(whipRhythm - 0.5f) <= (if (simplifiedDifficulty) 0.24f else 0.17f)
-        val fatigueCut = if (player.staminaFraction < 0.18f) 0.60f else 1.0f
+        // Track Miss taps (quality < 0.40) within 0.6s for spam spook penalty
+        if (q < 0.40f) {
+            while (missWhipTimestamps.isNotEmpty() && (elapsedSeconds - missWhipTimestamps.first()) > 0.60f) {
+                missWhipTimestamps.removeFirst()
+            }
+            missWhipTimestamps.addLast(elapsedSeconds)
+            if (missWhipTimestamps.size >= 3) {
+                missWhipTimestamps.clear()
+                whipSpookTimer = 1.20f
+                consecutivePerfectWhips = 0
+                superSpurtTimer = 0f
+                rhythmLockTimer = 0f
+                rhythmBurstBonusGain = 0f
+                reinsHeld = false
+                whipSpamTriggerTick = tick
+                lastWhipQuality = 0.15f
+                lastWhipFeedback = WhipFeedback.ZAYIF
+                whipFeedbackTimer = 1.20f
+                val spookSpeed = player.speedMps * 0.96f
+                playerVTargetMps = min(playerVTargetMps, spookSpeed)
+                horses[idx] = player.copy(
+                    speedMps = spookSpeed,
+                    whipBoostTimer = 0f,
+                    whipBoostGain = 0f,
+                    anaerobicD = (player.anaerobicD - 4.2f).coerceAtLeast(0f),
+                    balanceScore = (player.balanceScore - 0.12f).coerceIn(0.25f, 1f),
+                    subState = HorseSubState.STARTLED
+                )
+                val spamEvt = RaceEvent(
+                    id = "WHIP_SPAM_$tick",
+                    type = RaceEventType.WHIP_ZAYIF,
+                    messageTr = "Çok sık hatalı kamçı! ${prettyHorseName(player.runner.name)} irkildi!",
+                    priority = 7,
+                    horseNo = player.runner.no
+                )
+                if (outEvents != null) outEvents.add(spamEvt) else pendingManualEvents.add(spamEvt)
+                return WhipFeedback.ZAYIF
+            }
+        }
 
-        val (fb, nextPlayer) = when {
-            player.staminaFraction < 0.16f -> {
-                // Critically low stamina: modest surge + startled fatigue sign
-                WhipFeedback.ZAYIF to player.copy(
-                    anaerobicD = (player.anaerobicD - 2.4f).coerceAtLeast(0f),
-                    whipBoostGain = 0.020f,
-                    whipBoostTimer = 2.4f,
-                    whipBoostTotal = 2.4f,
-                    subState = HorseSubState.STARTLED,
-                    whipTimer = 0.48f
+        if (whipCharges <= 0 || whipCooldown > 0f) return WhipFeedback.NONE
+
+        val inFinalStretch = remaining <= 500f
+        val fatigueCut = if (player.staminaFraction < 0.16f) 0.62f else 1.0f
+        val hasWhipAbility = HorseAbility.KAMCI_REAKSIYONU in player.runner.abilities
+        val hasBalanceAbility = HorseAbility.DENGE_UZMANI in player.runner.abilities
+        val abilityWhipMult = if (hasWhipAbility) 1.16f else 1.0f
+        val abilityTimeBonus = if (hasWhipAbility) 0.50f else 0f
+        val whipBalDip = if (hasBalanceAbility) 0.032f else 0.068f
+        val nextSide = if (whipCharges % 2 == 0) "left" else "right"
+        sameSideWhipWarn = (nextSide == lastWhipSide)
+        if (sameSideWhipWarn) sameSideWarnTimer = 2.0f
+        lastWhipSide = nextSide
+        whipBalanceImpulse = (if (nextSide == "left") 0.34f else -0.34f) * (if (hasBalanceAbility) 0.60f else 1.0f)
+
+        val qualityTierMult = when {
+            q >= 0.85f -> 1.0f
+            q >= 0.40f -> 0.6f
+            else -> 0.15f
+        }
+        lastWhipQuality = qualityTierMult
+
+        val (fb, immediateKickMps, nextPlayer) = when {
+            player.staminaFraction < 0.14f -> {
+                consecutivePerfectWhips = 0
+                Triple(
+                    WhipFeedback.ZAYIF,
+                    0.24f * qualityTierMult.coerceAtLeast(0.4f),
+                    player.copy(
+                        anaerobicD = (player.anaerobicD - 3.2f).coerceAtLeast(0f),
+                        balanceScore = (player.balanceScore - whipBalDip * 1.2f).coerceIn(0.25f, 1f),
+                        whipBoostGain = 0.026f * abilityWhipMult * qualityTierMult.coerceAtLeast(0.4f),
+                        whipBoostTimer = 2.5f + abilityTimeBonus,
+                        whipBoostTotal = 2.5f + abilityTimeBonus,
+                        subState = HorseSubState.STARTLED,
+                        whipTimer = 0.56f
+                    )
                 )
             }
-            inFinalStretch && rhythmHit -> {
+            q >= 0.85f -> {
                 perfectWhipCount++
-                WhipFeedback.MUKEMMEL to player.copy(
-                    anaerobicD = (player.anaerobicD - 1.8f).coerceAtLeast(0f),
-                    whipBoostGain = 0.070f * fatigueCut,
-                    whipBoostTimer = 4.0f,
-                    whipBoostTotal = 4.0f,
-                    whipTimer = 0.54f
+                consecutivePerfectWhips++
+                if (consecutivePerfectWhips >= 3) {
+                    superSpurtTimer = 2.5f
+                    consecutivePerfectWhips = 0
+                }
+                Triple(
+                    WhipFeedback.MUKEMMEL,
+                    0.64f * abilityWhipMult * 1.0f,
+                    player.copy(
+                        anaerobicD = (player.anaerobicD - 2.6f).coerceAtLeast(0f),
+                        balanceScore = (player.balanceScore - whipBalDip * 0.75f).coerceIn(0.25f, 1f),
+                        whipBoostGain = 0.082f * 1.0f * fatigueCut * abilityWhipMult,
+                        whipBoostTimer = 4.4f + abilityTimeBonus,
+                        whipBoostTotal = 4.4f + abilityTimeBonus,
+                        whipTimer = 0.65f
+                    )
+                )
+            }
+            q >= 0.40f -> {
+                consecutivePerfectWhips = 0
+                val baseGain = if (inFinalStretch) 0.082f else 0.068f
+                Triple(
+                    WhipFeedback.IYI,
+                    0.46f * abilityWhipMult * 0.80f,
+                    player.copy(
+                        anaerobicD = (player.anaerobicD - 2.8f).coerceAtLeast(0f),
+                        balanceScore = (player.balanceScore - whipBalDip).coerceIn(0.25f, 1f),
+                        whipBoostGain = baseGain * 0.60f * fatigueCut * abilityWhipMult,
+                        whipBoostTimer = 3.6f + abilityTimeBonus,
+                        whipBoostTotal = 3.6f + abilityTimeBonus,
+                        whipTimer = 0.60f
+                    )
                 )
             }
             else -> {
-                val tacticalGain = if (inFinalStretch) 0.052f else 0.038f
-                val staminaCost = if (inFinalStretch) 2.0f else 2.6f
-                WhipFeedback.IYI to player.copy(
-                    anaerobicD = (player.anaerobicD - staminaCost).coerceAtLeast(0f),
-                    whipBoostGain = tacticalGain * fatigueCut,
-                    whipBoostTimer = 3.4f,
-                    whipBoostTotal = 3.4f,
-                    whipTimer = 0.50f
+                consecutivePerfectWhips = 0
+                Triple(
+                    WhipFeedback.ZAYIF,
+                    0.14f * abilityWhipMult,
+                    player.copy(
+                        anaerobicD = (player.anaerobicD - 3.4f).coerceAtLeast(0f),
+                        balanceScore = (player.balanceScore - whipBalDip * 1.15f).coerceIn(0.25f, 1f),
+                        whipBoostGain = 0.082f * 0.15f * fatigueCut * abilityWhipMult,
+                        whipBoostTimer = 2.0f + abilityTimeBonus,
+                        whipBoostTotal = 2.0f + abilityTimeBonus,
+                        whipTimer = 0.48f
+                    )
                 )
             }
         }
 
-        horses[idx] = nextPlayer
-        playerVTargetMps = max(playerVTargetMps, player.topSpeedMps)
+        val maxWhipCap = nextPlayer.topSpeedMps * (1f + nextPlayer.whipBoostGain)
+        horses[idx] = nextPlayer.copy(
+            speedMps = min(maxWhipCap, nextPlayer.speedMps + immediateKickMps),
+            whipSide = nextSide
+        )
+        reinsHeld = false
+        rideThrottleActive = false
+        rhythmLockTimer = 0f
+        lockedThrottleLevel = max(lockedThrottleLevel, if (fb == WhipFeedback.MUKEMMEL) 0.94f else if (fb == WhipFeedback.IYI) 0.84f else lockedThrottleLevel)
+        playerVTargetMps = max(playerVTargetMps, maxWhipCap)
         whipCharges--
         whipCooldown = SimConfig.WHIP_COOLDOWN_SEC
         lastWhipFeedback = fb
-        whipFeedbackTimer = 1.25f
+        whipFeedbackTimer = 1.35f
 
-        outEvents?.add(
-            RaceEvent(
-                id = "WHIP_${tick}",
-                type = when (fb) {
-                    WhipFeedback.MUKEMMEL -> RaceEventType.WHIP_MUKEMMEL
-                    WhipFeedback.IYI -> RaceEventType.WHIP_IYI
-                    else -> RaceEventType.WHIP_ZAYIF
-                },
-                messageTr = "",
-                priority = 1,
-                horseNo = player.runner.no
-            )
+        val whipMsg = buildVariedWhipCommentary(
+            player = player,
+            feedback = fb,
+            remainingMeters = remaining.roundToInt(),
+            variationIdx = whipCallVariationIndex++
         )
+        val whipEvt = RaceEvent(
+            id = "WHIP_${tick}_$whipCallVariationIndex",
+            type = when (fb) {
+                WhipFeedback.MUKEMMEL -> RaceEventType.WHIP_MUKEMMEL
+                WhipFeedback.IYI -> RaceEventType.WHIP_IYI
+                else -> RaceEventType.WHIP_ZAYIF
+            },
+            messageTr = whipMsg,
+            priority = 7,
+            horseNo = player.runner.no
+        )
+        if (outEvents != null) {
+            outEvents.add(whipEvt)
+        } else {
+            pendingManualEvents.add(whipEvt)
+        }
         return fb
     }
 
@@ -598,7 +1151,18 @@ class RaceSimulationEngine(
      * Advance one 120Hz physics tick.
      */
     fun step(): Pair<SimulationSnapshot, List<RaceEvent>> {
+        pendingTrackCondition?.let { cond ->
+            pendingTrackCondition = null
+            if (cond != activeTrackCondition) {
+                activeTrackCondition = cond
+                surfaceSpecs = SimConfig.surfaceMatrix(race.surface, cond)
+            }
+        }
         val events = mutableListOf<RaceEvent>()
+        if (pendingManualEvents.isNotEmpty()) {
+            events.addAll(pendingManualEvents)
+            pendingManualEvents.clear()
+        }
         val dt = SimConfig.DT
         tick++
         elapsedSeconds += dt
@@ -609,6 +1173,7 @@ class RaceSimulationEngine(
             while (replayPlaybackIndex < frames.size && frames[replayPlaybackIndex].tick <= tick) {
                 val f = frames[replayPlaybackIndex++]
                 accelerating = f.accelerating
+                lockedThrottleLevel = f.throttleLevel
                 playerTargetLaneN = f.targetLaneOffset
                 controlMode = f.mode
                 if (f.whipPressed) replayWhip = true
@@ -617,11 +1182,27 @@ class RaceSimulationEngine(
         if (replayWhip) executeWhipInternal(events)
 
         if (whipCooldown > 0f) whipCooldown = max(0f, whipCooldown - dt)
+        if (whipSpookTimer > 0f) whipSpookTimer = max(0f, whipSpookTimer - dt)
+        if (superSpurtTimer > 0f) superSpurtTimer = max(0f, superSpurtTimer - dt)
         if (whipFeedbackTimer > 0f) {
             whipFeedbackTimer = max(0f, whipFeedbackTimer - dt)
             if (whipFeedbackTimer <= 0f) lastWhipFeedback = WhipFeedback.NONE
         }
+        if (rhythmQualityTimer > 0f) {
+            rhythmQualityTimer = max(0f, rhythmQualityTimer - dt)
+            if (rhythmQualityTimer <= 0f) rhythmLastQuality = "none"
+        }
+        if (sameSideWarnTimer > 0f) {
+            sameSideWarnTimer = max(0f, sameSideWarnTimer - dt)
+            if (sameSideWarnTimer <= 0f) sameSideWhipWarn = false
+        }
         whipRhythm = (whipRhythm + dt * 1.15f) % 1.0f
+        if (rhythmCadenceDecayTimer > 0f) {
+            rhythmCadenceDecayTimer = max(0f, rhythmCadenceDecayTimer - dt)
+        } else if (rhythmCadenceBoost > 0f) {
+            rhythmCadenceBoost = max(0f, rhythmCadenceBoost - 0.55f * dt)
+        }
+        rhythmCyclePhase = (rhythmCyclePhase + dt * 0.44f * (1f + rhythmCadenceBoost)) % 1.0f
 
         val playerPre = horses.first { it.isPlayer }
         val progressRatio = (playerPre.distanceMeters / max(1, race.distanceMeters)).coerceIn(0f, 1f)
@@ -680,51 +1261,117 @@ class RaceSimulationEngine(
         }
 
         if (replaySource == null) {
+            if (steerHoldDir != 0 &&
+                controlMode != JockeyControlMode.AI_OTOMATIK &&
+                playerPre.distanceMeters >= 4.5f &&
+                playerPre.finishTimeSeconds == null
+            ) {
+                playerTargetLaneN = (playerTargetLaneN + steerHoldDir * 4.4f * dt).coerceIn(0.6f, track.widthW - 0.6f)
+            }
             val prev = inputLog.lastOrNull()
-            if (prev == null || prev.accelerating != accelerating || abs(prev.targetLaneOffset - playerTargetLaneN) > 0.05f || prev.mode != controlMode) {
-                inputLog.add(PlayerInputFrame(tick, accelerating, playerTargetLaneN, false, controlMode))
+            if (prev == null ||
+                prev.accelerating != accelerating ||
+                abs(prev.throttleLevel - lockedThrottleLevel) > 0.02f ||
+                abs(prev.targetLaneOffset - playerTargetLaneN) > 0.05f ||
+                prev.mode != controlMode
+            ) {
+                inputLog.add(PlayerInputFrame(tick, accelerating, playerTargetLaneN, false, controlMode, lockedThrottleLevel))
             }
         }
 
         // Update drafting, blocking, boxed-in, and physical horse-to-horse contact
         updateTrafficAndContacts(events, dt)
 
-        // Compute ideal band speed for player Tempo Dial
+        // Compute ideal band speed & style guide window for player Tempo Dial and Left Fader
         val idealPlayerTarget = computePhaseTargetMps(playerPre, currentPhase, progressRatio)
-        val bandHalf = if (simplifiedDifficulty) 0.90f else 0.62f
+        val bandHalf = when (effectiveDifficulty) {
+            DifficultyPreset.RAHAT -> 0.90f
+            DifficultyPreset.DENGELI -> 0.62f
+            DifficultyPreset.SIM_PRO -> 0.48f
+        }
+        val (idealThrottleMin, idealThrottleMax, idealRankLabel) = computeStyleThrottleGuide(playerPre.runner.style, progressRatio, laneCount)
 
-        // Update player smooth ramping target speed (balanced tactical throttle; whip holds peak & fades smoothly)
-        val rampUpMps = (6.8f / 3.6f) * dt
-        val decayDownMps = if (playerPre.whipBoostTimer > 0f) (2.2f / 3.6f) * dt else (6.5f / 3.6f) * dt
-        playerVTargetMps = if (accelerating) {
-            (playerVTargetMps + rampUpMps).coerceAtMost(playerPre.topSpeedMps)
+        // Rhythm charge decay when incomplete & Rhythm Pace Lock tracking
+        if (rhythmTapWindowTimer > 0f) {
+            rhythmTapWindowTimer = max(0f, rhythmTapWindowTimer - dt)
+            if (rhythmTapWindowTimer <= 0f && reinsRhythmCount in 1..4) {
+                reinsRhythmCount = 0
+            }
+        }
+        if (rhythmLockTimer > 0f) {
+            rhythmLockTimer = max(0f, rhythmLockTimer - dt)
+            if (rhythmLockTimer <= 0f) rhythmBurstBonusGain = 0f
+            if (progressRatio >= 0.70f && rhythmTargetLevel < idealThrottleMin) {
+                rhythmTargetLevel = lerp(rhythmTargetLevel, (idealThrottleMin + idealThrottleMax) * 0.5f, (2.2f * dt).coerceIn(0f, 1f))
+            }
+            lockedThrottleLevel = lerp(lockedThrottleLevel, rhythmTargetLevel, (6.0f * dt).coerceIn(0f, 1f))
+        } else if (accelerating) {
+            lockedThrottleLevel = (lockedThrottleLevel + 0.78f * dt).coerceAtMost(1.0f)
+        } else if (reinsHeld && !rideThrottleActive) {
+            lockedThrottleLevel = (lockedThrottleLevel - 0.85f * dt).coerceAtLeast(0.18f)
+        }
+        whipBalanceImpulse *= (1f - 3.4f * dt).coerceIn(0f, 1f)
+        val activeRhythmBoost = if (rhythmLockTimer > 0f && rhythmBurstBonusGain > 0f) {
+            rhythmBurstBonusGain * (rhythmLockTimer / rhythmBurstMaxTimer.coerceAtLeast(0.1f)).coerceIn(0f, 1f)
+        } else 0f
+        val lockedTargetMps = if (lockedThrottleLevel <= 0.56f) {
+            lerp(idealPlayerTarget * 0.80f, idealPlayerTarget, (lockedThrottleLevel / 0.56f).coerceIn(0f, 1f)) * (1f + activeRhythmBoost)
         } else {
-            val floor = idealPlayerTarget * 0.87f
-            if (playerVTargetMps > floor) max(floor, playerVTargetMps - decayDownMps) else playerVTargetMps
+            val maxPush = playerPre.topSpeedMps * (1f + (if (playerPre.whipBoostTimer > 0f) playerPre.whipBoostGain else 0.01f) + activeRhythmBoost)
+            lerp(idealPlayerTarget * (1f + activeRhythmBoost * 0.6f), maxPush, ((lockedThrottleLevel - 0.56f) / 0.44f).coerceIn(0f, 1f))
+        }
+        val rampUpMps = (13.5f / 3.6f) * dt
+        val decayDownMps = if (reinsHeld) (16.0f / 3.6f) * dt else if (playerPre.whipBoostTimer > 0f) (2.2f / 3.6f) * dt else (8.5f / 3.6f) * dt
+        if (whipSpookTimer <= 0f) {
+            playerVTargetMps = if (playerVTargetMps < lockedTargetMps) {
+                min(lockedTargetMps, playerVTargetMps + rampUpMps)
+            } else {
+                max(lockedTargetMps, playerVTargetMps - decayDownMps)
+            }
         }
 
         // Step every horse with unified HorseDynamics
         for (i in horses.indices) {
             val h = horses[i]
             if (h.finishTimeSeconds != null) {
-                // Realistic post-finish cool-down deceleration toward a relaxed tired trot/walk (~3.1 m/s)
-                val slowedV = max(3.1f, h.speedMps * (1f - 1.15f * dt))
+                // Realistic post-finish cool-down progression: gallop -> canter -> trot (tırıs ~4.1 m/s) -> walk (yürüyüş ~1.75 m/s)
+                val coolElapsed = (elapsedSeconds - h.finishTimeSeconds).coerceAtLeast(0f)
+                val targetCoolV = when {
+                    coolElapsed < 0.75f -> 7.6f
+                    coolElapsed < 2.35f -> 4.0f
+                    else -> 1.75f
+                }
+                val slowedV = if (h.speedMps > targetCoolV) {
+                    max(targetCoolV, h.speedMps * (1f - 1.55f * dt) - 0.65f * dt)
+                } else {
+                    lerp(h.speedMps, targetCoolV, (2.2f * dt).coerceIn(0f, 1f))
+                }
                 val nextS = track.wrap(h.trackS + slowedV * dt)
                 val pose = track.pose(nextS, h.lateralN)
-                val coolKm = slowedV * 3.6f
-                val coolHz = (tuning.f45 * (coolKm / 45f)).coerceIn(0.85f, 1.85f)
+                val coolHz = when {
+                    slowedV < 2.5f -> lerp(0.72f, 1.05f, ((slowedV - 0.3f) / 2.2f).coerceIn(0f, 1f))
+                    slowedV < 5.5f -> lerp(1.95f, 2.35f, ((slowedV - 2.5f) / 3.0f).coerceIn(0f, 1f))
+                    slowedV < 9.5f -> lerp(1.55f, 1.90f, ((slowedV - 5.5f) / 4.0f).coerceIn(0f, 1f))
+                    else -> tuning.f45
+                } * h.morphology.strideFrequencyBias
                 var nextPh = h.stridePhase + coolHz * dt
                 if (nextPh >= 1f) nextPh -= 1f
+                val relaxedHeadYaw = h.headYawRad * (1f - 3.6f * dt).coerceIn(0f, 1f)
                 horses[i] = h.copy(
                     trackS = nextS,
                     worldX = pose.x,
                     worldZ = pose.z,
                     yawRad = pose.yawRad,
-                    leanRad = h.leanRad * 0.94f,
+                    leanRad = h.leanRad * 0.92f,
+                    headYawRad = relaxedHeadYaw,
                     speedMps = slowedV,
                     stridePhase = nextPh,
                     strideFreqHz = coolHz,
-                    whipTimer = max(0f, h.whipTimer - dt)
+                    whipTimer = 0f,
+                    animState = HorseAnimState.COOLDOWN,
+                    curvature = pose.curvature,
+                    isCheckingRein = false,
+                    duelIntensity = 0f
                 )
                 continue
             }
@@ -757,41 +1404,114 @@ class RaceSimulationEngine(
                 else -> chooseAiTargetN(h, hProgress)
             }
 
+            // Style discipline, Sweet Spot, & Final Spur charge (Gallop Racer Leg Type riding)
+            val horseSynergyRes = evaluateStyleHarmony(
+                h = h,
+                progressRatio = hProgress,
+                phaseTarget = aiIdeal,
+                isManualPlayer = h.isPlayer && controlMode != JockeyControlMode.AI_OTOMATIK,
+                lockedThrottle = lockedThrottleLevel
+            )
+            val styleFit = horseSynergyRes.first
+            val isRestless = horseSynergyRes.second
+            val inSweetSpotNow = styleFit >= 0.65f && !isRestless
+            val nextSynergyCharge = when {
+                hProgress < 0.70f -> {
+                    val delta = if (inSweetSpotNow) 0.19f * dt else if (isRestless) -0.24f * dt else 0.02f * dt
+                    (h.styleSynergyCharge + delta).coerceIn(0f, 1f)
+                }
+                else -> h.styleSynergyCharge
+            }
+
             // Speed intent
             var vT = if (h.isPlayer && controlMode != JockeyControlMode.AI_OTOMATIK) {
-                val flowBonus = if (isFlowActive) 1.008f else 1.0f
-                val whipCap = 1.00f + if (h.whipBoostTimer > 0f) h.whipBoostGain else 0f
-                (playerVTargetMps * flowBonus).coerceIn(aiIdeal * 0.88f, h.topSpeedMps * whipCap)
-            } else {
-                val noise = 1f + sin((tick * 0.015f + h.runner.no * 1.7f).toDouble()).toFloat() * (0.012f * (h.runner.scoring?.volatility ?: 0.35f))
-                val lateBoost = when {
-                    hPhase == RacePhase.FINAL_400 || hPhase == RacePhase.FINAL_100 -> when {
-                        h.staminaFraction > 0.28f -> 1.045f
-                        h.staminaFraction > 0.14f -> 1.010f
-                        else -> 0.945f
+                val flowBonus = if (isFlowActive) 1.010f else 1.0f
+                val stretchSynergyBonus = if (hProgress >= 0.70f && h.staminaFraction > 0.16f) {
+                    val styleSpurCap = when (h.runner.style) {
+                        RaceStyle.SURATLI_KAPANIS -> 0.068f
+                        RaceStyle.BEKLEME -> 0.056f
+                        RaceStyle.ORTA -> 0.044f
+                        RaceStyle.ON_GRUP -> 0.034f
+                        RaceStyle.KACAK -> 0.028f
                     }
-                    h.effectiveQuality > 0.68f && h.staminaFraction > 0.45f -> 1.008f
+                    val abilitySpur = if (HorseAbility.SON_DUZLUK_PATLAMASI in h.runner.abilities) 0.016f else 0f
+                    1f + nextSynergyCharge * (styleSpurCap + abilitySpur) + (if (h.balanceScore >= 0.80f && hProgress >= 0.82f) 0.014f else 0f)
+                } else 1.0f
+                val whipCap = 1.00f + (if (h.whipBoostTimer > 0f) h.whipBoostGain else 0f) + activeRhythmBoost + (if (superSpurtTimer > 0f) 0.03f else 0f)
+                val spurtMult = if (superSpurtTimer > 0f) 1.03f else 1.0f
+                val spookMult = if (whipSpookTimer > 0f) 0.96f else 1.0f
+                (playerVTargetMps * flowBonus * stretchSynergyBonus * spurtMult * spookMult)
+                    .coerceIn(aiIdeal * 0.78f * spookMult, h.topSpeedMps * whipCap * stretchSynergyBonus * spookMult)
+            } else {
+                // TJK-data-informed competitive AI jockey pacing & 4 race scenarios
+                val jockeySkill = computeJockeySkillFactor(h.runner.jockeyName)
+                val noise = 1f + sin((tick * 0.015f + h.runner.no * 1.7f).toDouble()).toFloat() * (0.011f * (h.runner.scoring?.volatility ?: 0.35f))
+                val isCloserStyle = h.runner.style == RaceStyle.BEKLEME || h.runner.style == RaceStyle.SURATLI_KAPANIS
+                val isRabbit = h.runner.compoundId in ekuriRabbitIds
+                val aiDiffBonus = when (effectiveDifficulty) {
+                    DifficultyPreset.RAHAT -> 0.992f
+                    DifficultyPreset.DENGELI -> 1.012f
+                    DifficultyPreset.SIM_PRO -> 1.026f
+                }
+                val scenarioBias = when (raceScenario) {
+                    TjkRaceScenario.DUEL_TEMPO -> when {
+                        h.runner.style == RaceStyle.KACAK && hProgress < 0.48f -> 1.018f
+                        isCloserStyle && hProgress >= 0.68f -> 1.014f
+                        else -> 1.0f
+                    }
+                    TjkRaceScenario.YAVAS_TAKTIK -> when {
+                        hProgress < 0.55f -> 0.984f
+                        hProgress >= 0.72f -> 1.018f
+                        else -> 1.0f
+                    }
+                    TjkRaceScenario.AGIR_PIST -> if (hProgress < 0.50f && h.staminaFraction > 0.55f) 0.994f else 1.004f
+                    TjkRaceScenario.KLASIK_DERBI -> 1.0f
+                }
+                val ekuriBias = when {
+                    isRabbit && hProgress < 0.58f -> 1.022f
+                    h.runner.ekuriGroup != null && !isRabbit && hProgress < 0.55f && isCloserStyle -> 0.988f
+                    h.runner.ekuriGroup != null && !isRabbit && hProgress >= 0.72f -> 1.012f
                     else -> 1.0f
                 }
-                val rabbitFade = if (h.runner.style == com.example.domain.RaceStyle.KACAK &&
-                    h.staminaFraction < 0.24f && h.effectiveQuality < 0.65f
-                ) 0.968f else 1.0f
-                (aiIdeal * noise * lateBoost * rabbitFade)
+                val tacticalMidAdj = when {
+                    h.runner.style == RaceStyle.KACAK && hProgress < 0.30f && h.rank > 2 && h.staminaFraction > 0.62f -> 1.028f
+                    h.runner.style == RaceStyle.ON_GRUP && hProgress in 0.14f..0.62f && h.rank in 2..4 -> 1.008f
+                    isCloserStyle && hProgress < 0.56f && h.rank <= 3 -> 0.970f
+                    else -> 1.0f
+                }
+                val lateBoost = when {
+                    hPhase == RacePhase.FINAL_400 || hPhase == RacePhase.FINAL_100 -> when {
+                        isCloserStyle && h.staminaFraction > 0.26f ->
+                            (if (HorseAbility.SON_DUZLUK_PATLAMASI in h.runner.abilities) 1.092f else 1.078f) * (0.995f + 0.024f * jockeySkill)
+                        h.runner.style == RaceStyle.ORTA && h.staminaFraction > 0.25f -> 1.062f * (0.995f + 0.016f * jockeySkill)
+                        h.staminaFraction > 0.24f -> 1.050f
+                        h.staminaFraction > 0.13f -> 1.014f
+                        else -> 0.935f
+                    }
+                    h.effectiveQuality > 0.64f && h.staminaFraction > 0.42f -> 1.015f
+                    else -> 1.0f
+                }
+                val rabbitFade = if ((h.runner.style == RaceStyle.KACAK || isRabbit) &&
+                    h.staminaFraction < 0.22f && h.effectiveQuality < 0.64f
+                ) 0.935f else 1.0f
+                (aiIdeal * noise * scenarioBias * ekuriBias * tacticalMidAdj * lateBoost * rabbitFade * aiDiffBonus)
             }
 
             // 2) Friction circle: Corner speed cap vCorner = sqrt(a_lat * (R + n))
             val curv = track.curvature(h.trackS)
             val inBend = curv > 0f
             val rEff = track.turnR + h.lateralN
-            val aLat = tuning.cornerALat * tuning.gripScale * surfaceSpecs.grip
+            val railMasterMult = if (HorseAbility.BARIYER_USTASI in h.runner.abilities && h.lateralN <= 2.7f) 1.055f else 1.0f
+            val aLat = tuning.cornerALat * tuning.gripScale * surfaceSpecs.grip * railMasterMult
             val vCorner = if (inBend) sqrt(aLat * rEff) else Float.POSITIVE_INFINITY
             val over = if (inBend) max(0f, h.speedMps / vCorner - 1f) else 0f
             vT = min(vT, vCorner * 1.05f)
 
-            // 3) Kilo, Surface, DayForm, Draft (extra slipstream pull when tucking/holding), Grit Duel, TimeCalib
+            // 3) Kilo, Surface, DayForm, Draft (extra slipstream pull for Stalkers & tucking), Grit Duel, TimeCalib
             val weightKg = h.runner.weightKg ?: SimConfig.REF_KG
-            val isTuckingDraft = h.isPlayer && !accelerating && h.draftBonus > 0.008f
-            val draftPullMult = if (isTuckingDraft) 0.52f else 0.40f
+            val isTuckingDraft = ((h.isPlayer && (reinsHeld || !accelerating)) || h.runner.style == RaceStyle.ON_GRUP) && h.draftBonus > 0.008f
+            val trafficAbilityMult = if (HorseAbility.TRAFIK_YARICI in h.runner.abilities) 1.25f else 1.0f
+            val draftPullMult = (if (isTuckingDraft) 0.56f else 0.40f) * trafficAbilityMult
             val stretchDuelGrit = if (race.distanceMeters - h.distanceMeters in 20f..260f &&
                 h.rank <= 2 && h.staminaFraction > 0.14f
             ) 1.014f else 1.0f
@@ -807,21 +1527,31 @@ class RaceSimulationEngine(
             var nextWhipBoostT = h.whipBoostTimer
             var nextWhipBoostTotal = h.whipBoostTotal
             var nextWhipBoostGain = h.whipBoostGain
+            var nextWhipSide = h.whipSide
             var aiWhipCost = 0f
 
-            // AI jockey competitive stretch whip trigger in final 400m
+            // AI jockey competitive stretch whip trigger (elite TJK jockeys deploy up to 2 well-timed stretch whips!)
             val remDistAi = race.distanceMeters - h.distanceMeters
+            val isCloserAi = h.runner.style == RaceStyle.BEKLEME || h.runner.style == RaceStyle.SURATLI_KAPANIS
+            val aiJockeySkill = computeJockeySkillFactor(h.runner.jockeyName)
+            val whipWindow = if (isCloserAi) 445f else 405f
+            val aiUsedWhips = aiWhipCounts[h.runner.compoundId] ?: 0
+            val aiMaxWhips = if (aiJockeySkill >= 0.86f) 2 else 1
             if ((!h.isPlayer || controlMode == JockeyControlMode.AI_OTOMATIK) &&
-                remDistAi in 35f..400f &&
+                aiUsedWhips < aiMaxWhips &&
+                remDistAi in 35f..whipWindow &&
                 nextWhipBoostT <= 0f &&
-                h.staminaFraction > 0.22f &&
-                (tick + h.runner.no * 37) % 165 == 0
+                h.blockedLevel < 0.28f &&
+                h.staminaFraction > (if (isCloserAi) 0.15f else 0.19f) &&
+                (tick + h.runner.no * 37) % (if (aiJockeySkill > 0.86f) 92 else 130) == 0
             ) {
-                nextWhipTimer = 0.46f
-                nextWhipBoostT = 2.15f
-                nextWhipBoostTotal = 2.15f
-                nextWhipBoostGain = 0.040f
-                aiWhipCost = 2.6f
+                aiWhipCounts[h.runner.compoundId] = aiUsedWhips + 1
+                nextWhipSide = if ((aiUsedWhips % 2) == 0) "right" else "left"
+                nextWhipTimer = 0.54f
+                nextWhipBoostT = if (isCloserAi) 2.85f else 2.45f
+                nextWhipBoostTotal = nextWhipBoostT
+                nextWhipBoostGain = (if (isCloserAi) 0.062f else 0.050f) * (0.96f + 0.12f * aiJockeySkill)
+                aiWhipCost = 2.3f
             }
 
             // Instantaneous peak surge followed by a smooth gradual taper down to normal pace
@@ -838,12 +1568,13 @@ class RaceSimulationEngine(
                 nextWhipBoostT = max(0f, nextWhipBoostT - dt)
             }
 
-            // 4) Traffic cap
-            if (h.blockedLevel > 0.05f) {
+            // 4) Traffic cap (reduced for TRAFIK_YARICI)
+            val blockThreshold = if (HorseAbility.TRAFIK_YARICI in h.runner.abilities) 0.35f else 0.05f
+            if (h.blockedLevel > blockThreshold) {
                 vT = min(vT, h.targetSpeedMps)
             }
 
-            // 5) Stamina (Critical Speed CS + Anaerobic Reserve D') -> Meaningful fatigue fade if over-paced!
+            // 5) Stamina (Critical Speed CS + Anaerobic Reserve D') -> Meaningful fatigue fade if over-paced or restless!
             val dFrac = h.anaerobicD / h.anaerobicDMax.coerceAtLeast(1f)
             if (dFrac <= 0f) {
                 vT = min(vT, h.criticalSpeedMps * 0.905f)
@@ -851,11 +1582,13 @@ class RaceSimulationEngine(
                 vT = h.criticalSpeedMps + (vT - h.criticalSpeedMps) * 0.45f * (dFrac / 0.20f)
             }
 
-            // 6) Longitudinal dynamics (power curve + crisp whip acceleration + gentle coast-down from peak)
-            val dynamicTopMps = h.topSpeedMps * (1.00f + if (nextWhipBoostT > 0f) nextWhipBoostGain * whipActiveFactor else 0f)
+            // 6) Longitudinal dynamics (power curve + theatrical whip burst acceleration + gentle coast-down from peak)
+            val spurtTopMult = if (h.isPlayer && superSpurtTimer > 0f) 1.03f else 1.0f
+            val spookTopMult = if (h.isPlayer && whipSpookTimer > 0f) 0.96f else 1.0f
+            val dynamicTopMps = h.topSpeedMps * (1.00f + if (nextWhipBoostT > 0f) nextWhipBoostGain * whipActiveFactor else 0f) * spurtTopMult * spookTopMult
             val vRatioTop = (h.speedMps / dynamicTopMps.coerceAtLeast(1f)).coerceIn(0f, 0.985f)
-            val whipAccelMult = if (nextWhipBoostT > 0f) (1f + 2.2f * whipActiveFactor) else 1f
-            val aMax = max(0.45f, tuning.a0 * (1f - vRatioTop * vRatioTop) * tuning.accScale * whipAccelMult)
+            val whipAccelMult = if (nextWhipBoostT > 0f) (1f + 2.95f * whipActiveFactor) else 1f
+            val aMax = max(0.45f, tuning.a0 * (1f - vRatioTop * vRatioTop) * tuning.accScale * whipAccelMult * surfaceSpecs.accelMult)
             val effBrake = when {
                 nextWhipBoostT > 0f -> 0.72f
                 h.speedMps > vT -> 1.35f
@@ -864,14 +1597,119 @@ class RaceSimulationEngine(
             val dv = ((vT - h.speedMps) * tuning.gain).coerceIn(-effBrake, aMax)
             val nextV = (h.speedMps + dv * dt).coerceIn(0f, dynamicTopMps)
 
-            // 7) Lateral dynamics (velocity & acceleration limited swerve + subtle corner centrifugal drift; locked inside starting gate chute)
-            val vnWant = if (inStartingChute) 0f else ((desiredN - h.lateralN) * 3.0f).coerceIn(-tuning.vnMax, tuning.vnMax)
-            val dvn = (vnWant - h.lateralVel).coerceIn(-tuning.anMax * dt, tuning.anMax * dt)
-            val cornerOutwardDrift = if (inBend && over > 0.025f && !inStartingChute) (over * tuning.anMax * 0.28f) * dt else 0f
-            val nextVn = if (inStartingChute) 0f else h.lateralVel + dvn + cornerOutwardDrift
-            val nextN = if (inStartingChute) h.lateralN else (h.lateralN + nextVn * dt).coerceIn(0.6f, track.widthW - 0.6f)
-            val swerveLoss = 1f - tuning.laneLoss * (abs(nextVn) / tuning.vnMax) * dt
+            // 7) Head-First Lateral Steering & Critically Damped Spring Dynamics (120Hz)
+            val aheadCurv = track.curvature(track.wrap(h.trackS + 14f))
+            val bendHeadTarget = -((curv * 9.0f) + (aheadCurv * 11.0f))
+            val balanceAbilityMult = if (HorseAbility.DENGE_UZMANI in h.runner.abilities) 0.56f else 1.0f
+
+            val nextHeadYaw: Float
+            val nextVn: Float
+            var nextN: Float
+            val steerActiveForPlayer = h.isPlayer && useContinuousSteer && controlMode != JockeyControlMode.AI_OTOMATIK
+            if (steerActiveForPlayer) {
+                if (inStartingChute) {
+                    nextHeadYaw = 0f
+                    nextVn = 0f
+                    playerLatSpringAcc = 0f
+                    nextN = h.lateralN
+                } else {
+                    val vRatio = (h.speedMps / h.topSpeedMps.coerceAtLeast(1f)).coerceIn(0f, 1.2f)
+                    val gripFactor = surfaceSpecs.grip.coerceIn(0.75f, 1.08f)
+                    val balFactor = (0.86f + 0.14f * h.balanceScore)
+                    val vLatMax = (3.05f * (0.50f + 0.50f * vRatio) * gripFactor * balFactor).coerceIn(1.35f, tuning.vnMax)
+                    val vLatTarget = continuousSteerInput * vLatMax
+                    // Critically damped spring modulated by track surface traction: brisk lane slide (~0.32s engage, ~0.25s release)
+                    val tractionScale = (0.82f + 0.18f * gripFactor)
+                    val omega = (if (abs(continuousSteerInput) > 0.02f) 9.6f else 14.5f) * tractionScale
+                    val springForce = -omega * omega * (h.lateralVel - vLatTarget) - 2f * omega * playerLatSpringAcc
+                    playerLatSpringAcc += springForce * dt
+                    // Real centrifugal corner slip when exceeding surface lateral grip
+                    val aCentrip = if (inBend) (h.speedMps * h.speedMps) / rEff else 0f
+                    val aGripLat = tuning.cornerALat * tuning.gripScale * surfaceSpecs.grip
+                    val centripExcess = (aCentrip - aGripLat * 0.72f).coerceAtLeast(0f)
+                    val cornerOutwardDrift = if (inBend && !inStartingChute) {
+                        (centripExcess * 0.62f + over * tuning.anMax * 0.32f) * dt
+                    } else 0f
+                    var vnCandidate = (h.lateralVel + playerLatSpringAcc * dt + cornerOutwardDrift)
+                        .coerceIn(-tuning.vnMax, tuning.vnMax)
+                    var nCandidate = h.lateralN + vnCandidate * dt
+                    val minN = 0.6f
+                    val maxN = track.widthW - 0.6f
+                    if (nCandidate <= minN) {
+                        nCandidate = minN
+                        if (vnCandidate < 0f) {
+                            vnCandidate = 0f
+                            playerLatSpringAcc = 0f
+                        }
+                    } else if (nCandidate >= maxN) {
+                        nCandidate = maxN
+                        if (vnCandidate > 0f) {
+                            vnCandidate = 0f
+                            playerLatSpringAcc = 0f
+                        }
+                    }
+                    nextVn = vnCandidate
+                    nextN = nCandidate
+                    playerTargetLaneN = nextN
+                    // Head/neck leads smoothly into lateral slide direction
+                    val laneHeadTarget = (continuousSteerInput * 0.22f + (nextVn / vLatMax.coerceAtLeast(0.8f)) * 0.08f)
+                        .coerceIn(-0.30f, 0.30f)
+                    val targetHeadYaw = (laneHeadTarget + bendHeadTarget).coerceIn(-0.48f, 0.48f)
+                    nextHeadYaw = lerp(h.headYawRad, targetHeadYaw, (20.0f * dt).coerceIn(0f, 1f))
+                }
+            } else {
+                val steerDelta = if (inStartingChute) 0f else (desiredN - h.lateralN)
+                val laneHeadTarget = (steerDelta * 0.36f).coerceIn(-0.42f, 0.42f)
+                val targetHeadYaw = if (inStartingChute) 0f else (laneHeadTarget + bendHeadTarget).coerceIn(-0.48f, 0.48f)
+                nextHeadYaw = lerp(h.headYawRad, targetHeadYaw, (18.0f * dt).coerceIn(0f, 1f))
+                val headLeadFactor = if (!inStartingChute && abs(steerDelta) > 0.25f) {
+                    val alignedWithTurn = (nextHeadYaw * steerDelta) > 0f
+                    if (alignedWithTurn) (abs(nextHeadYaw) / 0.11f).coerceIn(0.72f, 1.0f) else 0.65f
+                } else 1.0f
+                val vnWant = if (inStartingChute) 0f else (steerDelta * 4.5f * headLeadFactor).coerceIn(-tuning.vnMax, tuning.vnMax)
+                val dvn = (vnWant - h.lateralVel).coerceIn(-tuning.anMax * dt, tuning.anMax * dt)
+                val cornerOutwardDrift = if (inBend && over > 0.025f && !inStartingChute) (over * tuning.anMax * 0.28f) * dt else 0f
+                nextVn = if (inStartingChute) 0f else h.lateralVel + dvn + cornerOutwardDrift
+                nextN = if (inStartingChute) h.lateralN else (h.lateralN + nextVn * dt).coerceIn(0.6f, track.widthW - 0.6f)
+            }
+
+            val latRatio = abs(nextVn) / tuning.vnMax
+            val diffLaneMult = when (effectiveDifficulty) {
+                DifficultyPreset.RAHAT -> 0.65f
+                DifficultyPreset.DENGELI -> 1.00f
+                DifficultyPreset.SIM_PRO -> 1.25f
+            }
+            val swerveDragRate = if (latRatio > 0.18f) {
+                tuning.laneLoss * (0.45f * latRatio + 0.78f * latRatio * latRatio) * diffLaneMult * balanceAbilityMult
+            } else 0f
+            val outwardInBend = inBend && nextVn > 0.15f
+            val continuousLatPenalty = if (abs(nextVn) > 0.95f) {
+                val excessLat = abs(nextVn) - 0.95f
+                excessLat * (if (outwardInBend) 0.022f else 0.010f)
+            } else 0f
+            val swerveLoss = (1f - (swerveDragRate + continuousLatPenalty) * dt).coerceIn(0.95f, 1f)
             val finalV = (nextV * swerveLoss).coerceAtLeast(0f)
+
+            // Balance arc offset (-1..+1): centered 0 is Blue balanced; swerving, outer corners, or rapid whips push Orange/Red!
+            val rawSteerDeflect = (-nextVn / tuning.vnMax) * 0.92f * balanceAbilityMult
+            val cornerWideDeflect = if (inBend) {
+                ((over * 4.5f) + (if (nextN > 4.6f) 0.26f else -0.06f)) * balanceAbilityMult
+            } else 0f
+            val whipDeflect = if (h.isPlayer) whipBalanceImpulse else 0f
+            val targetBalOffset = (rawSteerDeflect + cornerWideDeflect + whipDeflect).coerceIn(-1f, 1f)
+            val balSmooth = if (h.isPlayer && reinsHeld) 8.5f else 5.0f
+            val nextBalanceOffset = lerp(h.balanceOffset, targetBalOffset, (balSmooth * dt).coerceIn(0f, 1f))
+
+            // Balance score improves during Reins riding or clean inner-rail turns & dips on sharp weaves or outer bends
+            val innerRailClean = inBend && nextN <= 2.7f && latRatio < 0.22f
+            val balanceDelta = when {
+                h.isPlayer && reinsHeld && latRatio < 0.65f -> 0.34f * dt
+                abs(nextBalanceOffset) > 0.48f || latRatio > 0.42f || over > 0.03f -> -0.26f * dt * balanceAbilityMult
+                innerRailClean -> 0.16f * dt
+                abs(nextBalanceOffset) < 0.22f -> 0.10f * dt
+                else -> 0f
+            }
+            val nextBalance = (h.balanceScore + balanceDelta).coerceIn(0.25f, 1.0f)
 
             // 8) Progress along inner rail (outer lanes travel further around bends: ds = v * R / (R + n))
             val arcScale = if (inBend) track.turnR / (track.turnR + nextN) else 1f
@@ -879,32 +1717,76 @@ class RaceSimulationEngine(
             val nextS = track.wrap(h.trackS + ds)
             val nextDist = h.distanceMeters + ds
 
-            // 9) Anaerobic Reserve D' budget (sustainable full-race pacing; tucking in draft saves extra reserve)
-            val pZone = if (h.isPlayer) classifyTempo(finalV, idealPlayerTarget, bandHalf) else TempoZone.GREEN
-            val zoneMul = if (h.isPlayer) {
-                when (pZone) {
-                    TempoZone.GREEN -> 0.34f
-                    TempoZone.YELLOW -> 0.56f
-                    TempoZone.LOW_RED -> 0.42f
-                    TempoZone.HIGH_RED -> 0.96f
-                }
-            } else {
-                0.58f
+            // 9) Anaerobic Reserve D' budget:
+            //    - Sweet Spot (-40% stamina consumption!)
+            //    - Inner rail turn conservation (-15% drain!)
+            //    - Disrupted balance / swerving / wide turns (+30%..+48% extra effort!)
+            //    - Heavy/muddy footing demands higher metabolic effort even at slower ground speed
+            val effortSpeedMps = finalV / surfaceSpecs.speed.coerceIn(0.85f, 1.02f)
+            val effCs = h.criticalSpeedMps * min(1.0f, surfaceSpecs.speed)
+            val mudRecoveryMult = when (activeTrackCondition) {
+                TrackCondition.AGIR -> 0.72f
+                TrackCondition.NEMLI, TrackCondition.YUMUSAK -> 0.88f
+                else -> 1.0f
             }
-            val draftSaveFloor = if (isTuckingDraft) 0.32f else 0.45f
-            val draftSaveSlope = if (isTuckingDraft) 7.5f else 5.5f
-            val cost = zoneMul * (1f + 4.4f * over) * max(draftSaveFloor, 1f - draftSaveSlope * h.draftBonus)
-            var nextD = if (finalV > h.criticalSpeedMps) {
-                h.anaerobicD - aiWhipCost - (finalV - h.criticalSpeedMps) * cost * dt
+            val pZone = if (h.isPlayer) classifyTempo(effortSpeedMps, idealPlayerTarget, bandHalf) else TempoZone.GREEN
+            val styleCostMult = when {
+                isRestless && h.isPlayer && controlMode != JockeyControlMode.AI_OTOMATIK ->
+                    when (h.runner.style) {
+                        RaceStyle.SURATLI_KAPANIS -> 1.85f
+                        RaceStyle.BEKLEME -> 1.72f
+                        RaceStyle.ORTA -> 1.44f
+                        else -> 1.32f
+                    }
+                inSweetSpotNow ->
+                    if (HorseAbility.TEMPO_KORUYUCU in h.runner.abilities) 0.50f else 0.60f
+                else -> 1.00f
+            }
+            val balanceCostMult = if (nextBalance < 0.72f) 1f + (0.76f - nextBalance) * 0.90f else 1.0f
+            val railTurnSaveMult = if (innerRailClean) 0.85f else 1.0f
+            val reinsDrainMult = if (h.isPlayer && reinsHeld) 0.72f else if (h.isPlayer && rhythmLockTimer > 0f) 0.74f else 1.0f
+            val zoneMul = if (h.isPlayer) {
+                val idealCeil = idealPlayerTarget + bandHalf
+                val breathlessPenalty = if (effortSpeedMps > idealCeil) {
+                    1f + ((effortSpeedMps - idealCeil) / 1.75f).coerceIn(0f, 0.95f)
+                } else 1.0f
+                val baseZone = when (pZone) {
+                    TempoZone.GREEN -> 0.24f
+                    TempoZone.YELLOW -> 0.56f
+                    TempoZone.LOW_RED -> 0.34f
+                    TempoZone.HIGH_RED -> 1.48f * breathlessPenalty
+                }
+                baseZone * styleCostMult * balanceCostMult * railTurnSaveMult * reinsDrainMult
             } else {
-                h.anaerobicD - aiWhipCost + tuning.recoverK * (h.criticalSpeedMps - finalV) * dt
+                val aiStyleSave = when (h.runner.style) {
+                    RaceStyle.BEKLEME, RaceStyle.SURATLI_KAPANIS -> if (hProgress < 0.58f) 0.60f else 0.88f
+                    RaceStyle.KACAK -> if (hProgress < 0.45f) 1.05f else 0.98f
+                    else -> 0.90f
+                }
+                0.56f * aiStyleSave * railTurnSaveMult
+            }
+            val isHoldPace = h.isPlayer && (reinsHeld || (!accelerating && lockedThrottleLevel <= 0.58f))
+            val draftSaveFloor = if (isTuckingDraft || isHoldPace) 0.30f else 0.45f
+            val draftSaveSlope = if (isTuckingDraft || isHoldPace) 7.5f else 5.5f
+            val mudResilienceMult = if (activeTrackCondition == TrackCondition.AGIR && HorseAbility.DENGE_UZMANI in h.runner.abilities) 0.90f else 1.0f
+            val cost = zoneMul * surfaceSpecs.staminaDrainMult * mudResilienceMult * (1f + 4.4f * over) * max(draftSaveFloor, 1f - draftSaveSlope * h.draftBonus)
+            val recBoost = (if (h.isPlayer && reinsHeld) 1.35f else 1.0f) * (if (innerRailClean) 1.15f else 1.0f)
+            val extraLatStamina = if (abs(nextVn) > 0.4f) {
+                (abs(nextVn) - 0.4f) * (if (outwardInBend) 1.25f else 0.55f) * dt
+            } else 0f
+            val spookStaminaExtra = if (h.isPlayer && whipSpookTimer > 0f) 3.5f * dt else 0f
+            var nextD = if (effortSpeedMps > h.criticalSpeedMps || (isRestless && h.isPlayer && controlMode != JockeyControlMode.AI_OTOMATIK)) {
+                val baseDrainSpeed = max(0f, effortSpeedMps - h.criticalSpeedMps) + (if (isRestless) 0.68f else 0f)
+                h.anaerobicD - aiWhipCost - extraLatStamina - spookStaminaExtra - baseDrainSpeed * cost * dt
+            } else {
+                h.anaerobicD - aiWhipCost - extraLatStamina - spookStaminaExtra + tuning.recoverK * recBoost * mudRecoveryMult * (effCs - finalV).coerceAtLeast(0f) * dt
             }
             nextD = nextD.coerceIn(0f, h.anaerobicDMax)
 
             // 10) Stride Phase Clock (locked to animation, hoofbeats, breath, and particles!)
             val kmh = finalV * 3.6f
             val fLin = tuning.f45 + tuning.strideSlope * (max(kmh, 20f) - 45f)
-            val strideHz = if (kmh < 20f) fLin * (kmh / 20f) else fLin
+            val strideHz = (if (kmh < 20f) fLin * (kmh / 20f) else fLin) * h.morphology.strideFrequencyBias
             val prevPhase = h.stridePhase
             var nextPhase = prevPhase + strideHz * dt
             var strideCnt = h.strideCount
@@ -946,20 +1828,68 @@ class RaceSimulationEngine(
                 }
             }
 
-            // World Pose & Lean Angle (atan(v²/(R*g)) + swerve roll <= 22°)
+            // World Pose & Lean Angle (atan(v²/(R*g)) + physical lateral banking roll <= 22°)
             val pose = track.pose(nextS, nextN)
             val turnLean = if (inBend) atan((finalV * finalV) / (rEff * 9.81f)) else 0f
-            val swerveLean = (-nextVn / tuning.vnMax) * 0.24f
+            val swerveLean = if (steerActiveForPlayer) {
+                ((-nextVn / tuning.vnMax) * 0.24f - (playerLatSpringAcc / 26f).coerceIn(-0.07f, 0.07f)).coerceIn(-0.24f, 0.24f)
+            } else {
+                (-nextVn / tuning.vnMax) * 0.24f
+            }
             val totalLean = (turnLean + swerveLean).coerceIn(-0.384f, 0.384f) // ±22 deg
 
             val nextSubState = when {
+                h.isPlayer && whipSpookTimer > 0f -> HorseSubState.STARTLED
                 h.isBoxedIn -> HorseSubState.BOXED
                 nextD / h.anaerobicDMax < 0.15f -> HorseSubState.FADING
+                isRestless -> HorseSubState.STARTLED
                 hPhase == RacePhase.FINAL_400 || hPhase == RacePhase.FINAL_100 -> HorseSubState.SPRINT
                 else -> HorseSubState.NORMAL
             }
 
             val finishedAt = if (nextDist >= race.distanceMeters) elapsedSeconds else null
+
+            val activeBadges = buildList {
+                if (inStartingChute.not() && hProgress < 0.14f && HorseAbility.START_ROKETI in h.runner.abilities) add("STR")
+                if (styleFit >= 0.70f && HorseAbility.TEMPO_KORUYUCU in h.runner.abilities) add("TMP")
+                if (inBend && h.lateralN <= 2.7f && HorseAbility.BARIYER_USTASI in h.runner.abilities) add("BRY")
+                if (latRatio > 0.20f && HorseAbility.DENGE_UZMANI in h.runner.abilities) add("DNG")
+                if (hProgress >= 0.68f && nextSynergyCharge >= 0.40f && HorseAbility.SON_DUZLUK_PATLAMASI in h.runner.abilities) add("SDZ")
+                if (nextWhipBoostT > 0f && HorseAbility.KAMCI_REAKSIYONU in h.runner.abilities) add("KMÇ")
+                if (h.draftBonus > 0.005f && HorseAbility.TRAFIK_YARICI in h.runner.abilities) add("TRF")
+            }
+
+            val paceFractionNow = if (h.isPlayer && controlMode != JockeyControlMode.AI_OTOMATIK) {
+                val spdFrac = ((finalV - aiIdeal * 0.78f) / (h.topSpeedMps * 1.04f - aiIdeal * 0.78f).coerceAtLeast(0.5f)).coerceIn(0f, 1f)
+                (0.40f * spdFrac + 0.60f * lockedThrottleLevel).coerceIn(0f, 1f)
+            } else {
+                ((finalV - aiIdeal * 0.78f) / (h.topSpeedMps * 1.04f - aiIdeal * 0.78f).coerceAtLeast(0.5f)).coerceIn(0f, 1f)
+            }
+
+            var closestRivalDist = 999f
+            for (j in horses.indices) {
+                if (i == j) continue
+                val o = horses[j]
+                if (o.finishTimeSeconds != null) continue
+                val dS = abs(o.distanceMeters - nextDist)
+                val dN = abs(o.lateralN - nextN)
+                if (dS < 2.4f && dN < 3.0f) {
+                    val radial = sqrt(dS * dS + dN * dN * 0.5f)
+                    if (radial < closestRivalDist) closestRivalDist = radial
+                }
+            }
+            val duelNow = (1f - (closestRivalDist / 2.4f)).coerceIn(0f, 1f)
+            val isCheckingNow = (h.isPlayer && controlMode != JockeyControlMode.AI_OTOMATIK && reinsHeld) ||
+                (!h.isPlayer && h.blockedLevel > 0.25f && finalV > vT * 1.01f)
+            val animStateNow = when {
+                finishedAt != null -> HorseAnimState.COOLDOWN
+                nextDist < 22f && elapsedSeconds < 1.90f -> HorseAnimState.GATE_BREAK
+                nextD / h.anaerobicDMax.coerceAtLeast(1f) < 0.16f -> HorseAnimState.FATIGUED
+                nextWhipBoostT > 0f || hPhase == RacePhase.FINAL_400 || hPhase == RacePhase.FINAL_100 ||
+                    (h.isPlayer && controlMode != JockeyControlMode.AI_OTOMATIK && lockedThrottleLevel >= 0.85f && hProgress > 0.55f) -> HorseAnimState.SPRINT
+                finalV < 11.2f -> HorseAnimState.CANTER
+                else -> HorseAnimState.GALLOP
+            }
 
             horses[i] = h.copy(
                 distanceMeters = min(nextDist, race.distanceMeters.toFloat() + 12f),
@@ -988,7 +1918,23 @@ class RaceSimulationEngine(
                 whipBoostTotal = nextWhipBoostTotal,
                 whipBoostGain = nextWhipBoostGain,
                 contactCooldown = max(0f, h.contactCooldown - dt),
-                finishTimeSeconds = finishedAt
+                finishTimeSeconds = finishedAt,
+                styleFitScore = styleFit,
+                styleSynergyCharge = nextSynergyCharge,
+                isStyleRestless = isRestless,
+                balanceScore = nextBalance,
+                inSweetSpot = inSweetSpotNow,
+                balanceOffset = nextBalanceOffset,
+                finalSpurCharge = nextSynergyCharge,
+                paceGaugeFraction = paceFractionNow,
+                activeAbilityLabels = activeBadges,
+                animState = animStateNow,
+                curvature = pose.curvature,
+                headYawRad = nextHeadYaw,
+                isCheckingRein = isCheckingNow,
+                whipSide = nextWhipSide,
+                duelIntensity = duelNow,
+                steerInput = if (h.isPlayer) continuousSteerInput else 0f
             )
         }
 
@@ -1076,9 +2022,13 @@ class RaceSimulationEngine(
 
         val remaining = race.distanceMeters - playerNow.distanceMeters
         val lJockeyNow = com.example.audio.SoundEngine.expandJockeyDisplayName(leaderNow.runner.jockeyName)
+        val minRemainingLeader = ranked.minOfOrNull { race.distanceMeters - it.distanceMeters } ?: 999f
+        val leaderFinishAt = ranked.firstOrNull()?.finishTimeSeconds
+        val leaderFinished = leaderFinishAt != null
+        val sinceLeaderFinish = if (leaderFinishAt != null) elapsedSeconds - leaderFinishAt else 999f
 
         // Scenario 1: Early Pace Fade ("Tavşan Temposu") in mid-backstretch
-        if (progressRatio in 0.42f..0.68f && (tick - lastLeaderAnnounceTick) > 650) {
+        if (!leaderFinished && progressRatio in 0.42f..0.68f && minRemainingLeader > 420f && (tick - lastLeaderAnnounceTick) > 650) {
             val tiredRabbit = ranked.take(2).firstOrNull {
                 it.runner.style == com.example.domain.RaceStyle.KACAK && it.staminaFraction < 0.28f
             }
@@ -1092,7 +2042,7 @@ class RaceSimulationEngine(
         }
 
         // Scenario 2: Inside Rail Skim ("Bariyer Dibinden Süzülme") in stretch
-        if (remaining in 160f..440f && playerNow.rank <= 3 && playerNow.lateralN < 1.95f &&
+        if (!leaderFinished && minRemainingLeader in 170f..440f && playerNow.rank <= 3 && playerNow.lateralN < 1.95f &&
             playerNow.speedMps > playerNow.criticalSpeedMps && (tick - lastLeaderAnnounceTick) > 540
         ) {
             lastLeaderAnnounceTick = tick
@@ -1103,7 +2053,20 @@ class RaceSimulationEngine(
             )
         }
 
-        if (remaining <= 400f && remaining > 130f) {
+        // Periodic live broadcast updates driven by leader distance so they never bleed into the final stretch or post-finish
+        if (elapsedSeconds >= 4.2f && !leaderFinished && minRemainingLeader > 430f && (tick - lastTop5CallTick) >= 920) {
+            lastTop5CallTick = tick
+            val top5Call = buildTop5BroadcastCall(ranked, progressRatio)
+            fireUniqueEvent(
+                events,
+                "TOP5_${tick / 920}",
+                RaceEventType.PHASE_CHANGE,
+                top5Call,
+                priority = if (progressRatio >= 0.60f) 7 else 5
+            )
+        }
+
+        if (!leaderFinished && minRemainingLeader in 210f..405f) {
             val secondRunner = ranked.getOrNull(1)
             val gapStr = gapLabelTr(leadMargin)
             val msg400 = if (leaderNow.isPlayer) {
@@ -1119,8 +2082,8 @@ class RaceSimulationEngine(
             fireUniqueEvent(events, "FINAL_400", RaceEventType.FINAL_400, msg400, 8)
         }
 
-        // Scenario 3: Final Stretch Head-to-Head Duel ("Nefes Kesen Düello") inside 260m
-        if (remaining in 115f..260f && playerNow.finishTimeSeconds == null) {
+        // Scenario 3: Final Stretch Head-to-Head Duel ("Nefes Kesen Düello") inside 220m
+        if (!leaderFinished && minRemainingLeader in 118f..225f) {
             val secondRunner = ranked.getOrNull(1)
             if (secondRunner != null && leadMargin < 1.35f) {
                 fireUniqueEvent(
@@ -1130,40 +2093,86 @@ class RaceSimulationEngine(
             }
         }
 
-        if (remaining <= 125f && playerNow.finishTimeSeconds == null) {
+        if (!leaderFinished && minRemainingLeader in 30f..115f) {
             val secondRunner = ranked.getOrNull(1)
             val gap = leaderNow.distanceMeters - (secondRunner?.distanceMeters ?: 0f)
             if (gap < 2.2f && secondRunner != null) {
                 val gapStr = gapLabelTr(gap)
                 fireUniqueEvent(
                     events, "PHOTO_ALERT", RaceEventType.PHOTO_FINISH_ALERT,
-                    "Son metreler nefes kesiyor! ${prettyHorseName(leaderNow.runner.name)} ve ${prettyHorseName(secondRunner.runner.name)} $gapStr mücadelesinde!", 9
+                    "Son yüz metre nefes kesiyor! ${prettyHorseName(leaderNow.runner.name)} ve ${prettyHorseName(secondRunner.runner.name)} $gapStr potoya uçuyor!", 9
                 )
             } else {
                 fireUniqueEvent(
                     events, "FINAL_100", RaceEventType.FINAL_100,
-                    "Son yüz metre! $lJockeyNow idaresindeki ${prettyHorseName(leaderNow.runner.name)} potaya uzanıyor!", 8
+                    "Son yüz metre! $lJockeyNow idaresindeki ${prettyHorseName(leaderNow.runner.name)} fotofinişe dalıyor!", 9
                 )
             }
         }
 
-        // Consistent last-30m cinematic photo-finish zone & post-finish cool-down
-        val minRemainingLeader = ranked.minOfOrNull { race.distanceMeters - it.distanceMeters } ?: 999f
-        val leaderFinishAt = ranked.firstOrNull()?.finishTimeSeconds
-        val leaderFinished = leaderFinishAt != null
-        val inFinal30mZone = (minRemainingLeader in 0f..30f) ||
-            (leaderFinished && (elapsedSeconds - (leaderFinishAt ?: elapsedSeconds)) < 0.75f)
+        // Timed last-26m cinematic photo-finish zone & immediate finish-line announcer recognition
+        val inFinal30mZone = (minRemainingLeader in 0f..26f) ||
+            (leaderFinished && sinceLeaderFinish < 0.72f)
         if (leaderFinished && slowMoRemaining <= 0f && !firedEventIds.contains("SLOWMO_TRIG")) {
             firedEventIds.add("SLOWMO_TRIG")
-            slowMoRemaining = 0.85f
+            slowMoRemaining = 0.75f
         }
         if (slowMoRemaining > 0f) {
             slowMoRemaining = max(0f, slowMoRemaining - dt)
         }
 
+        // Announcer IMMEDIATELY recognizes the wire finish the exact tick the winner crosses the finish line!
+        if (leaderFinished) {
+            // Suppress any pre-finish callouts from ever firing after the winner crossed the line
+            firedEventIds.add("FINAL_400")
+            firedEventIds.add("FINAL_100")
+            firedEventIds.add("PHOTO_ALERT")
+            firedEventIds.add("SCENARIO_STRETCH_DUEL")
+            firedEventIds.add("SCENARIO_RAIL_SKIM")
+            val winnerNow = ranked.first()
+            val runnerUpNow = ranked.getOrNull(1)
+            val marginDist = winnerNow.distanceMeters - (runnerUpNow?.distanceMeters ?: 0f)
+            val isUpset = (winnerNow.runner.scoring?.finalProbability ?: 0.2f) < 0.10f
+            val wName = prettyHorseName(winnerNow.runner.name)
+            val wJockey = com.example.audio.SoundEngine.expandJockeyDisplayName(winnerNow.runner.jockeyName)
+            val wireMsg = when {
+                marginDist < 1.35f && runnerUpNow != null ->
+                    "Ve finiş! Poto geçildi! $wJockey idaresindeki $wName, ${prettyHorseName(runnerUpNow.runner.name)} önünde burun farkıyla kazanıyor!"
+                isUpset ->
+                    "Ve finiş! Büyük sürpriz! Koşuyu $wJockey idaresindeki $wName muhteşem sprintle kazanıyor!"
+                else ->
+                    "Ve finiş! Yarış bitti! $wJockey idaresindeki $wName potoyu önde geçip koşuyu kazanıyor!"
+            }
+            fireUniqueEvent(events, "WIRE_FINISH", RaceEventType.FINISH, wireMsg, 10)
+        }
+
         val postCooldownElapsed = playerNow.finishTimeSeconds?.let { elapsedSeconds - it } ?: 0f
         val inPostCooldown = playerNow.finishTimeSeconds != null
-        val allFinished = inPostCooldown && postCooldownElapsed > 3.2f
+        if (inPostCooldown && ranked.first().runner.compoundId != playerNow.runner.compoundId && sinceLeaderFinish > 1.0f) {
+            fireUniqueEvent(
+                events,
+                "PLAYER_FINISH",
+                RaceEventType.FINISH,
+                "${prettyHorseName(playerNow.runner.name)} çizgiyi ${playerNow.rank}. sırada geçti.",
+                9
+            )
+        }
+        val greenRatioPre = if (totalActiveTicks > 0) greenTicks.toFloat() / totalActiveTicks else 0f
+        val yellowRatioPre = if (totalActiveTicks > 0) yellowTicks.toFloat() / totalActiveTicks else 0f
+        val tempoScorePre = ((greenRatioPre * 100f) + (yellowRatioPre * 45f)).toInt().coerceIn(0, 100)
+
+        if (inPostCooldown && postCooldownElapsed > 1.35f) {
+            val verdictMsg = buildBroadcasterPostRaceVerdict(ranked, playerNow, tempoScorePre)
+            fireUniqueEvent(
+                events,
+                "POST_RACE_VERDICT",
+                RaceEventType.PHASE_CHANGE,
+                verdictMsg,
+                9
+            )
+        }
+
+        val allFinished = inPostCooldown && postCooldownElapsed > 4.2f
 
         if (allFinished) {
             for (i in horses.indices) {
@@ -1173,24 +2182,6 @@ class RaceSimulationEngine(
                     horses[i] = h.copy(finishTimeSeconds = elapsedSeconds + estRemSec)
                 }
             }
-            val finalOrder = horses.sortedBy { it.finishTimeSeconds }
-            val winner = finalOrder.first()
-            val runnerUp = finalOrder.getOrNull(1)
-            val timeGap = if (runnerUp?.finishTimeSeconds != null && winner.finishTimeSeconds != null) {
-                abs(runnerUp.finishTimeSeconds - winner.finishTimeSeconds)
-            } else 1f
-            val isUpset = (winner.runner.scoring?.finalProbability ?: 0.2f) < 0.10f
-            val wName = prettyHorseName(winner.runner.name)
-            val wJockey = com.example.audio.SoundEngine.expandJockeyDisplayName(winner.runner.jockeyName)
-            val finishMsg = when {
-                timeGap < 0.14f && runnerUp != null ->
-                    "Fotofiniş! $wJockey idaresindeki $wName, ${prettyHorseName(runnerUp.runner.name)} önünde burun farkıyla kazanıyor!"
-                isUpset ->
-                    "Büyük sürpriz! Koşuyu $wJockey idaresindeki $wName muhteşem bir sprintle kazanıyor!"
-                else ->
-                    "Potoyu önde geçen isim $wJockey idaresindeki $wName! Koşuyu kazanıyor!"
-            }
-            fireUniqueEvent(events, "FINISH_RACE", RaceEventType.FINISH, finishMsg, 10)
         }
 
         val finalSorted = horses.sortedWith(
@@ -1201,14 +2192,13 @@ class RaceSimulationEngine(
         val t2 = finalSorted.getOrNull(1)?.finishTimeSeconds ?: 0f
         val photoMargin = if (allFinished && t1 > 0f && t2 > 0f) abs(t2 - t1) else 0f
 
-        val greenRatio = if (totalActiveTicks > 0) greenTicks.toFloat() / totalActiveTicks else 0f
-        val yellowRatio = if (totalActiveTicks > 0) yellowTicks.toFloat() / totalActiveTicks else 0f
-        val tempoScore = ((greenRatio * 100f) + (yellowRatio * 45f)).toInt().coerceIn(0, 100)
-
         val curvPlayer = track.curvature(playerNow.trackS)
         val cornerLimit = if (curvPlayer > 0f) {
             sqrt(tuning.cornerALat * tuning.gripScale * surfaceSpecs.grip * (track.turnR + playerNow.lateralN))
         } else Float.POSITIVE_INFINITY
+
+        val idealMinKmh = ((idealPlayerTarget - bandHalf) * 3.6f).coerceAtLeast(30f)
+        val idealMaxKmh = ((idealPlayerTarget + bandHalf) * 3.6f).coerceAtLeast(idealMinKmh + 2f)
 
         return SimulationSnapshot(
             tick = tick,
@@ -1224,9 +2214,11 @@ class RaceSimulationEngine(
             currentPhase = currentPhase,
             targetSpeedMps = idealPlayerTarget,
             greenBandHalfWidthMps = bandHalf,
+            idealSpeedMinKmh = idealMinKmh,
+            idealSpeedMaxKmh = idealMaxKmh,
             tempoZone = tempoZone,
-            tempoScore = tempoScore,
-            greenTimeRatio = greenRatio,
+            tempoScore = tempoScorePre,
+            greenTimeRatio = greenRatioPre,
             flowProgress = (consecutiveGreenSec / SimConfig.FLOW_ACTIVATION_SEC).coerceIn(0f, 1f),
             isFlowActive = isFlowActive,
             flowTotalSeconds = flowTotalSec,
@@ -1244,10 +2236,106 @@ class RaceSimulationEngine(
             isFinished = allFinished,
             isSlowMoPhotoFinish = inFinal30mZone || slowMoRemaining > 0f,
             isFinal30mPhotoZone = inFinal30mZone,
+            isPhotoFreezeFrame = false,
             isPostFinishCooldown = inPostCooldown,
             photoMarginSeconds = photoMargin,
-            replayFrames = inputLog.toList()
+            lockedThrottleLevel = lockedThrottleLevel,
+            idealThrottleMin = idealThrottleMin,
+            idealThrottleMax = idealThrottleMax,
+            sweetSpotMin = idealThrottleMin,
+            sweetSpotMax = idealThrottleMax,
+            reinsHeld = reinsHeld,
+            reinsRhythmCount = reinsRhythmCount,
+            rhythmReady = reinsRhythmCount >= 5,
+            rhythmLockActive = rhythmLockTimer > 0f,
+            rhythmLockRemainingSec = rhythmLockTimer,
+            rhythmProgress = (rhythmCyclePhase * 100f).coerceIn(0f, 100f),
+            rhythmSpeedMult = (1f + rhythmCadenceBoost).coerceIn(1f, 2.45f),
+            rhythmHarmony = (playerNow.styleFitScore * 100f).roundToInt().coerceIn(0, 100),
+            rhythmStreak = rhythmStreak,
+            rhythmAttempts = rhythmAttempts,
+            rhythmLastQuality = rhythmLastQuality,
+            whipSide = lastWhipSide,
+            sameSideWhipWarn = sameSideWhipWarn,
+            raceScenarioLabelTr = raceScenario.labelTr,
+            idealRankRangeLabelTr = idealRankLabel,
+            difficultyPreset = effectiveDifficulty,
+            trackCondition = activeTrackCondition,
+            replayFrames = inputLog.toList(),
+            whipSpookTimer = whipSpookTimer,
+            superSpurtTimer = superSpurtTimer,
+            consecutivePerfectWhips = consecutivePerfectWhips,
+            lastWhipQuality = lastWhipQuality,
+            whipSpamTriggerTick = whipSpamTriggerTick,
+            activeSteerInput = continuousSteerInput
         ) to events
+    }
+
+    private fun computeStyleThrottleGuide(
+        style: RaceStyle,
+        progressRatio: Float,
+        fieldSize: Int
+    ): Triple<Float, Float, String> {
+        val late = progressRatio >= 0.70f
+        if (late) {
+            return Triple(0.72f, 0.98f, "Son Düzlük Atak")
+        }
+        return when (style) {
+            // Front Runner: Sweet Spot on the FAR RIGHT
+            RaceStyle.KACAK -> Triple(0.68f, 0.92f, "Önde Kaçan • 1-2. Sıra")
+            // Stalker: Sweet Spot UPPER-RIGHT/CENTER (2nd-4th behind leaders)
+            RaceStyle.ON_GRUP -> Triple(0.52f, 0.72f, "Takipçi • 2-${min(4, max(3, fieldSize / 2))}. Sıra")
+            // Mid-Pack: Sweet Spot CENTER
+            RaceStyle.ORTA -> Triple(0.38f, 0.58f, "Orta Grup • Sakin Kal")
+            // End Closer: Sweet Spot on the LEFT / FAR LEFT
+            RaceStyle.BEKLEME -> Triple(0.20f, 0.42f, "Geriden Gelen • Sabır")
+            RaceStyle.SURATLI_KAPANIS -> Triple(0.14f, 0.36f, "Geriden Gelen • En Arka")
+        }
+    }
+
+    private fun evaluateStyleHarmony(
+        h: HorseSimState,
+        progressRatio: Float,
+        phaseTarget: Float,
+        isManualPlayer: Boolean,
+        lockedThrottle: Float
+    ): Pair<Float, Boolean> {
+        if (progressRatio < 0.06f) return 0.90f to false
+        if (!isManualPlayer) return 0.90f to false
+
+        val (minT, maxT, _) = computeStyleThrottleGuide(h.runner.style, progressRatio, laneCount)
+        val midT = (minT + maxT) * 0.5f
+        val halfSpan = max(0.11f, (maxT - minT) * 0.55f)
+        val throttleFit = (1f - (abs(lockedThrottle - midT) / (halfSpan * 2.0f))).coerceIn(0f, 1f)
+
+        if (progressRatio >= 0.70f) return throttleFit to false
+
+        val rankFitBonus = when (h.runner.style) {
+            RaceStyle.KACAK -> if (h.rank <= 2) 0.14f else -0.22f
+            RaceStyle.ON_GRUP -> if (h.rank in 2..4 || h.draftBonus > 0.008f) 0.14f else -0.10f
+            RaceStyle.ORTA -> if (h.rank in 3..max(4, (laneCount * 2) / 3)) 0.10f else -0.08f
+            RaceStyle.BEKLEME, RaceStyle.SURATLI_KAPANIS -> if (h.rank >= max(3, laneCount / 2)) 0.14f else -0.15f
+        }
+        val combinedFit = (throttleFit + rankFitBonus).coerceIn(0f, 1f)
+
+        val pushTooHard = when (h.runner.style) {
+            RaceStyle.SURATLI_KAPANIS -> lockedThrottle > max(maxT + 0.14f, 0.72f) || (h.rank <= 2 && progressRatio < 0.58f && h.speedMps > phaseTarget * 1.02f)
+            RaceStyle.BEKLEME -> lockedThrottle > max(maxT + 0.14f, 0.72f) || (h.rank <= 1 && progressRatio < 0.54f && h.speedMps > phaseTarget * 1.02f)
+            RaceStyle.ORTA -> lockedThrottle > maxT + 0.18f
+            RaceStyle.ON_GRUP -> lockedThrottle > 0.90f && progressRatio < 0.45f
+            RaceStyle.KACAK -> (lockedThrottle < 0.42f || h.rank > 3) && progressRatio in 0.14f..0.55f
+        }
+        return combinedFit to pushTooHard
+    }
+
+    private fun computeJockeySkillFactor(jockeyName: String): Float {
+        val j = jockeyName.lowercase(java.util.Locale.ROOT)
+        return when {
+            "karata" in j || "kocakaya" in j || "çelik" in j || "celik" in j -> 0.96f
+            "yıldırım" in j || "yildirim" in j || "abiş" in j || "abis" in j || "kurşun" in j -> 0.90f
+            "kaya" in j || "sözen" in j || "sozen" in j || "çizik" in j -> 0.84f
+            else -> 0.74f
+        }
     }
 
     private fun updateTrafficAndContacts(events: MutableList<RaceEvent>, dt: Float) {
@@ -1285,10 +2373,25 @@ class RaceSimulationEngine(
                     vLim = min(vLim, o.speedMps * 0.995f)
                 }
 
-                // Side boxing (stablemates / eküri in same group don't intentionally box each other)
+                // Side boxing & soft lateral stop when steering right into an adjacent horse
                 val sameEkuri = h.runner.ekuriGroup != null && h.runner.ekuriGroup == o.runner.ekuriGroup
                 if (!sameEkuri && abs(ds) < len + 0.6f && abs(dn) in w..1.4f) {
                     if (dn < 0f) left = true else right = true
+                    if (h.distanceMeters >= 4.5f && abs(ds) < len * 0.85f && abs(dn) < w + 0.04f && (nextVn * dn > 0.12f)) {
+                        nextVn *= 0.80f
+                        if (h.isPlayer && nextCd <= 0f) {
+                            nextCd = 0.45f
+                            events.add(
+                                RaceEvent(
+                                    id = "CONTACT_${tick}_${h.runner.no}",
+                                    type = RaceEventType.CONTACT,
+                                    messageTr = "",
+                                    priority = 2,
+                                    horseNo = h.runner.no
+                                )
+                            )
+                        }
+                    }
                 }
 
                 // Physical capsule contact & impulse (disabled inside starting gate boxes)
@@ -1330,21 +2433,42 @@ class RaceSimulationEngine(
     }
 
     private fun chooseAiTargetN(h: HorseSimState, progressRatio: Float): Float {
-        if (h.isBoxedIn || h.blockedLevel > 0.25f) {
-            val outN = (h.lateralN + 1.4f).coerceAtMost(track.widthW - 0.8f)
+        val jockeySkill = computeJockeySkillFactor(h.runner.jockeyName)
+        if ((h.isBoxedIn || h.blockedLevel > 0.18f) && (tick + h.runner.no * 7) % 16 == 0) {
+            val inN = (h.lateralN - 1.35f).coerceAtLeast(0.70f)
+            val clearIn = h.lateralN > 1.75f && horses.none { o ->
+                o.runner.compoundId != h.runner.compoundId &&
+                    abs(o.lateralN - inN) < 0.85f &&
+                    abs(o.distanceMeters - h.distanceMeters) < 2.8f
+            }
+            val outN = (h.lateralN + 1.40f).coerceAtMost(track.widthW - 0.8f)
             val clearOut = horses.none { o ->
                 o.runner.compoundId != h.runner.compoundId &&
                     abs(o.lateralN - outN) < 0.85f &&
                     abs(o.distanceMeters - h.distanceMeters) < 2.8f
             }
+            if (clearIn && progressRatio < 0.72f) return inN
             if (clearOut) return outN
+            if (clearIn) return inN
         }
 
-        // Closers swing wide entering the homestretch for an outside attack
-        val isCloser = h.runner.style == com.example.domain.RaceStyle.BEKLEME ||
-            h.runner.style == com.example.domain.RaceStyle.SURATLI_KAPANIS
-        if (isCloser && progressRatio in 0.68f..0.85f && h.lateralN < 4.5f && tick % 75 == 0) {
-            val wideN = (h.lateralN + 1.6f).coerceAtMost(track.widthW - 1.2f)
+        // Stalkers & Mid-pack horses actively tuck behind faster horses for slipstream draft
+        if ((h.runner.style == RaceStyle.ON_GRUP || h.runner.style == RaceStyle.ORTA) &&
+            progressRatio in 0.12f..0.66f && tick % 40 == 0
+        ) {
+            val rabbit = horses.filter {
+                it.runner.compoundId != h.runner.compoundId &&
+                    (it.distanceMeters - h.distanceMeters) in 2.8f..6.5f
+            }.minByOrNull { abs(it.lateralN - h.lateralN) }
+            if (rabbit != null && abs(rabbit.lateralN - h.lateralN) in 0.4f..2.3f) {
+                return rabbit.lateralN.coerceIn(0.8f, track.widthW - 0.8f)
+            }
+        }
+
+        // Closers swing wide entering the homestretch for an unobstructed outside attack
+        val isCloser = h.runner.style == RaceStyle.BEKLEME || h.runner.style == RaceStyle.SURATLI_KAPANIS
+        if (isCloser && progressRatio in 0.62f..0.84f && h.lateralN < 5.0f && tick % 50 == 0) {
+            val wideN = (h.lateralN + 1.80f).coerceAtMost(track.widthW - 1.2f)
             val clearWide = horses.none { o ->
                 o.runner.compoundId != h.runner.compoundId &&
                     abs(o.lateralN - wideN) < 0.9f &&
@@ -1353,13 +2477,14 @@ class RaceSimulationEngine(
             if (clearWide) return wideN
         }
 
-        // Front-runners / stalkers tuck smoothly toward inner rail when clear
-        if (h.lateralN > 1.7f && tick % 80 == 0 && (!isCloser || progressRatio < 0.60f)) {
-            val inN = (h.lateralN - 1.15f).coerceAtLeast(0.7f)
+        // Smart jockeys & Front-runners hug the inner rail cleanly when clear to save corner distance
+        val railThreshold = if (jockeySkill > 0.84f) 1.15f else 1.65f
+        if (h.lateralN > railThreshold && tick % 48 == 0 && (!isCloser || progressRatio < 0.58f)) {
+            val inN = (h.lateralN - 1.20f).coerceAtLeast(0.7f)
             val clearIn = horses.none { o ->
                 o.runner.compoundId != h.runner.compoundId &&
                     abs(o.lateralN - inN) < 0.85f &&
-                    abs(o.distanceMeters - h.distanceMeters) < 3.2f
+                    abs(o.distanceMeters - h.distanceMeters) < 3.0f
             }
             if (clearIn) return inN
         }
@@ -1387,13 +2512,106 @@ class RaceSimulationEngine(
         return (baseKmh / 3.6f) * bias
     }
 
+    private fun buildVariedWhipCommentary(
+        player: HorseSimState,
+        feedback: WhipFeedback,
+        remainingMeters: Int,
+        variationIdx: Int
+    ): String {
+        val hName = prettyHorseName(player.runner.name)
+        val jName = com.example.audio.SoundEngine.expandJockeyDisplayName(player.runner.jockeyName)
+        val laneStr = when {
+            player.lateralN > 4.2f -> "dış kulvardan"
+            player.lateralN < 2.2f -> "içeriden"
+            else -> "orta kulvardan"
+        }
+        return when (feedback) {
+            WhipFeedback.MUKEMMEL -> when (variationIdx % 5) {
+                0 -> "$jName kamçıyı tam zamanında vurdu, $hName $laneStr roket gibi fırlıyor!"
+                1 -> "Son $remainingMeters metrede $hName ile $jName muhteşem bir sprint başlattı!"
+                2 -> "İşte o beklenen kamçı! $jName idaresindeki $hName rakiplerini birer birer geçiyor!"
+                3 -> "$hName $laneStr vites büyüttü, $jName ile farkı kapatıyor!"
+                else -> "Tribünler ayakta! $jName sağdan soldan mükemmel teşvikle $hName uçuyor!"
+            }
+            WhipFeedback.IYI -> when (variationIdx % 5) {
+                0 -> "$jName teşviki artırdı, $hName $laneStr tempo kazanıyor."
+                1 -> "Son $remainingMeters metrede $hName ile $jName ön gruba yaklaşıyor."
+                2 -> "$jName'den kritik dokunuş, $hName ${player.rank}. sırada adımını sıklaştırdı!"
+                3 -> "$laneStr atak yapan $hName hızını yukarı çekiyor!"
+                else -> "$jName el altından kamçıyı gösterdi, $hName nefes kesen mücadeleye katıldı."
+            }
+            WhipFeedback.ZAYIF, WhipFeedback.NONE -> when (variationIdx % 3) {
+                0 -> "$hName yorgunluk sinyali veriyor, $jName son gücünü almaya çalışıyor!"
+                1 -> "Stamina azaldı; $jName idaresindeki $hName kırbaca zor yanıt veriyor."
+                else -> "$hName son metrelerde direnç arıyor, $jName tempoyu ayakta tutmaya çalışıyor."
+            }
+        }
+    }
+
+    private fun buildTop5BroadcastCall(ranked: List<HorseSimState>, progressRatio: Float): String {
+        val top3 = ranked.take(3)
+        if (top3.isEmpty()) return ""
+        val first = top3[0]
+        val fName = prettyHorseName(first.runner.name)
+        val fJockey = com.example.audio.SoundEngine.expandJockeyDisplayName(first.runner.jockeyName)
+        val sb = StringBuilder()
+        if (progressRatio >= 0.60f) {
+            sb.append("Heyecan artıyor! ")
+        } else {
+            sb.append("Sıralama: ")
+        }
+        sb.append("$fJockey ile $fName lider")
+
+        for (idx in 1 until top3.size) {
+            val prev = top3[idx - 1]
+            val cur = top3[idx]
+            val gap = gapLabelTr(prev.distanceMeters - cur.distanceMeters)
+            val cName = prettyHorseName(cur.runner.name)
+            when (idx) {
+                1 -> sb.append(", $gap geride $cName")
+                2 -> sb.append(", üçüncüde $cName")
+            }
+        }
+        val player = ranked.firstOrNull { it.isPlayer }
+        if (player != null && player.rank > 3) {
+            sb.append("; ${prettyHorseName(player.runner.name)} ${player.rank}. sırada.")
+        } else {
+            sb.append(".")
+        }
+        return sb.toString()
+    }
+
+    private fun buildBroadcasterPostRaceVerdict(
+        ranked: List<HorseSimState>,
+        player: HorseSimState,
+        tempoScore: Int
+    ): String {
+        val winner = ranked.first()
+        val runnerUp = ranked.getOrNull(1)
+        val wName = prettyHorseName(winner.runner.name)
+        val wJockey = com.example.audio.SoundEngine.expandJockeyDisplayName(winner.runner.jockeyName)
+        val pName = prettyHorseName(player.runner.name)
+        val marginDist = winner.distanceMeters - (runnerUp?.distanceMeters ?: winner.distanceMeters)
+        val finishNote = if (marginDist < 1.4f && runnerUp != null) {
+            "Nefes kesen fotofinişte $wJockey idaresindeki $wName potoyu burun farkıyla önde geçti."
+        } else {
+            "Atlar yavaşlarken özetleyelim: $wJockey idaresindeki $wName güçlü temposuyla net bir zafer aldı."
+        }
+        val playerNote = when {
+            player.rank == 1 -> "Sen de %$tempoScore tempo uyumuyla mükemmel bir binicilik sergiledin."
+            player.stamina < 15f -> "$pName son düzlükte enerjisini tükettiği için ${player.rank}. sırada kaldı."
+            else -> "$pName ise mücadeleyi ${player.rank}. sırada tamamladı."
+        }
+        return "$finishNote $playerNote"
+    }
+
     private fun gapLabelTr(gapMeters: Float): String = when {
         gapMeters < 0.45f -> "burun farkıyla"
         gapMeters < 1.15f -> "boyun farkıyla"
         gapMeters < 2.10f -> "yarım boy"
         gapMeters < 3.60f -> "bir boy"
         gapMeters < 6.00f -> "iki boy"
-        else -> "farkı açarak"
+        else -> "üç boy"
     }
 
     private fun prettyHorseName(raw: String): String {
@@ -1438,8 +2656,8 @@ class RaceSimulationEngine(
         return when {
             player.isBoxedIn -> "İçeride kapandın — dış kulvara kaydırarak koridor aç!"
             remaining <= 420f && whipCharges > 0 && whipCooldown <= 0f -> "Son düzlük! Halka ortadayken Kamçı vur!"
-            zone == TempoZone.HIGH_RED -> "Aşırı yüklenme — bırakıp D' rezervini koru."
-            zone == TempoZone.LOW_RED -> "Tempo düştü — HIZLAN tuşuna basılı tut."
+            zone == TempoZone.HIGH_RED -> "Aşırı yüklenme — sol kolu aşağı çekip D' rezervini koru."
+            zone == TempoZone.LOW_RED -> "Tempo düştü — sol kolu yukarı iterek tempoyu kilitle."
             isFlowActive -> "FLOW aktif — mükemmel ritim!"
             player.stamina < 25f -> "D' rezervi kritik (%${player.stamina.toInt()}) — son 100m'yi bekle."
             else -> "Yeşil bantta kal (${(target * 3.6f).toInt()} km/h hedef)."

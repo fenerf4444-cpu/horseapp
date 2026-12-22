@@ -1,22 +1,93 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Outer subtle gold ring crest -->
+
+    <!-- Dark Royal Shield Crest Base (centered safely in 66dp zone: x 26..82, y 22..86) -->
+    <path
+        android:fillColor="#FF071024"
+        android:pathData="M54,23 L79,31 L77,57 C75,71 65,80 54,85 C43,80 33,71 31,57 L29,31 Z" />
+
+    <!-- Metallic Gold Beveled Shield Frame -->
     <path
         android:fillColor="#00000000"
-        android:strokeColor="#F5C451"
-        android:strokeAlpha="0.45"
-        android:strokeWidth="2.0"
-        android:pathData="M54,22 A32,32 0 1,1 53.99,22 Z" />
-    <!-- Bold gold thoroughbred horse head silhouette -->
+        android:strokeWidth="2.4"
+        android:pathData="M54,23 L79,31 L77,57 C75,71 65,80 54,85 C43,80 33,71 31,57 L29,31 Z">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:startX="30"
+                android:startY="23"
+                android:endX="78"
+                android:endY="85"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FFFDE68A" />
+                <item android:offset="0.45" android:color="#FFF5C451" />
+                <item android:offset="1.0" android:color="#FFB45309" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Inner Thin Crimson Racing Trim -->
     <path
-        android:fillColor="#F5C451"
-        android:pathData="M34,78 L37,58 C37,48 43,39 51,34 L49,27 L55,31 L59,25 L61,32 C66,34 71,39 75,47 L78,54 C79,56 77,59 74,60 L66,61 L63,56 L58,59 C56,64 56,71 58,78 Z" />
-    <!-- Mane & neck accent -->
+        android:fillColor="#00000000"
+        android:strokeColor="#CCEF4444"
+        android:strokeWidth="1.0"
+        android:pathData="M54,26.5 L75.5,33.5 L73.8,56.5 C72,68.5 63.5,76.5 54,81 C44.5,76.5 36,68.5 34.2,56.5 L32.5,33.5 Z" />
+
+    <!-- Championship Derby Crown / Star Peak -->
     <path
-        android:fillColor="#38BDF8"
-        android:pathData="M39,57 C41,47 46,40 52,36 L50,43 C46,47 43,52 42,58 Z" />
+        android:fillColor="#FFFDE68A"
+        android:pathData="M54,18.5 L56.2,23.0 L61.0,20.5 L59.4,25.5 L48.6,25.5 L47.0,20.5 L51.8,23.0 Z" />
+
+    <!-- Speed Chevrons Behind Stallion -->
+    <path
+        android:fillColor="#FF38BDF8"
+        android:pathData="M34,47 L46,43 L44,46.5 L35,50 Z" />
+    <path
+        android:fillColor="#BB38BDF8"
+        android:pathData="M35,54 L45,51 L43.5,54 L36,56.5 Z" />
+
+    <!-- Sculpted Thoroughbred Stallion Bust (Metallic Gold Gradient) -->
+    <path android:pathData="M38,74 C39,63 40,54 44,45 C47,39 51,34 56,31 L55,27 L59,30 L63,26 L64,32 C69,34 73,39 76,45 L79,51 C79.5,53.5 77.8,56 75,56.5 L68.5,57 L66,53.5 L63.5,54.8 C62.5,57.5 60.5,59 58.2,59.5 C57.2,64.5 58,70 61,75 C56.5,77.5 50.5,78 44.5,76.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="42"
+                android:startY="28"
+                android:endX="74"
+                android:endY="75"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FFFFFBEB" />
+                <item android:offset="0.35" android:color="#FFF5C451" />
+                <item android:offset="0.80" android:color="#FFD97706" />
+                <item android:offset="1.0" android:color="#FF92400E" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Chiseled Jaw / Cheek & Bridle Accent -->
+    <path
+        android:fillColor="#FF78350F"
+        android:pathData="M62,48 C65,49 67,51 67,53.5 L62.5,53.5 C61,52.5 60.5,50 62,48 Z" />
+    <!-- Keen Stallion Eye -->
+    <path
+        android:fillColor="#FF0F172A"
+        android:pathData="M65.8,39.8 a1.4,1.4 0 1,0 2.8,0 a1.4,1.4 0 1,0 -2.8,0" />
+    <!-- Wind-Swept Mane Highlight Ribbons -->
+    <path
+        android:fillColor="#FFFEF3C7"
+        android:pathData="M43,53 C45,45 49,39 54.5,35 C52.5,41 49.5,47 47.5,54 Z" />
+    <path
+        android:fillColor="#FF38BDF8"
+        android:pathData="M40.5,60 C41.5,53 44,47 48,42 C46.5,48 45,54 44.5,60 Z" />
+
+    <!-- Racing Saddle Collar / Bridle Gold Ring -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FF38BDF8"
+        android:strokeWidth="1.2"
+        android:strokeLineCap="round"
+        android:pathData="M67.5,46 L73.5,50.5" />
 </vector>

@@ -1,0 +1,27 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="32dp"
+    android:height="32dp"
+    android:viewportWidth="32"
+    android:viewportHeight="32">
+    <!-- Outer Coin Bevel -->
+    <path
+        android:fillColor="#D97706"
+        android:pathData="M16,2.5 A13.5,13.5 0 1,1 15.99,2.5 Z" />
+    <!-- Main Gold Face -->
+    <path
+        android:fillColor="#FBBF24"
+        android:pathData="M16,4.2 A11.8,11.8 0 1,1 15.99,4.2 Z" />
+    <!-- Inner Embossed Rim -->
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M16,6.8 A9.2,9.2 0 1,1 15.99,6.8 Z" />
+    <!-- Center Star Emblem -->
+    <path
+        android:fillColor="#FFFBEB"
+        android:pathData="M16,9.4 L17.8,13.2 L22.0,13.7 L18.9,16.6 L19.7,20.7 L16,18.7 L12.3,20.7 L13.1,16.6 L10.0,13.7 L14.2,13.2 Z" />
+    <!-- Specular Top Gloss -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.45"
+        android:pathData="M8.5,9.5 C11.5,6.2 16.5,5.5 21.0,7.4 C17.2,7.2 12.6,8.2 9.4,11.2 Z" />
+</vector>
