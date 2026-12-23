@@ -34,7 +34,7 @@ data class WhipTapEvaluation(
 
 /**
  * Mutable per-frame output of [OneHandGestureInterpreter]. Re-used every frame (no allocation in the loop).
- * Lane sign convention matches the engine: screen-left = +1, screen-right = -1.
+ * Lane sign convention matches the counter-clockwise track engine: screen-left = -1 (inner rail), screen-right = +1 (outer rail).
  */
 data class ControlFrame(
     var steer: Float = 0f,
@@ -190,14 +190,17 @@ class OneHandGestureInterpreter {
 
         val heldMs = (nowMs - p.downTimeMs).coerceAtLeast(0L)
         val sideHold = if (heldMs > HOLD_STEER_MIN_MS) computeSideHoldIntensity(p.startX, screenWidthPx) else 0f
-        val rawDragDp = (p.startX - p.curX) / safeDensity
+        val rawDragDp = (p.curX - p.startX) / safeDensity
         val absDragDp = abs(rawDragDp)
         val dragSteer = when {
             heldMs > HOLD_STEER_MIN_MS || p.maxHorizDp >= MOVE_THRESHOLD_DP -> {
+                val sign = if (rawDragDp >= 0f) 1f else -1f
                 if (absDragDp <= 45f) {
-                    rawDragDp / DRAG_FULL_STEER_DP
+                    val norm = (absDragDp / 45f).coerceIn(0f, 1f)
+                    // Gentle quadratic blend keeps micro-adjustments calm while preserving linear authority past mid-pull
+                    val shaped = norm * (0.65f + 0.35f * norm)
+                    sign * (shaped * 0.50f)
                 } else {
-                    val sign = if (rawDragDp >= 0f) 1f else -1f
                     sign * (0.50f + ((absDragDp - 45f) / 30f) * 0.50f)
                 }
             }
@@ -268,10 +271,10 @@ class OneHandGestureInterpreter {
 
         fun styleNeutralThrottle(style: RaceStyle): Float = naturalThrottle(style)
 
-        /** Side-hold steer: +1 at 38 % left of centre, -1 at 38 % right, 0 inside the ±7 % dead zone. */
+        /** Side-hold steer: -1 at 38 % left of centre, +1 at 38 % right, 0 inside the ±7 % dead zone. */
         fun computeSideHoldIntensity(xPx: Float, screenWidthPx: Float): Float {
             val w = screenWidthPx.coerceAtLeast(1f)
-            val offset = ((w * 0.5f) - xPx) / w
+            val offset = (xPx - (w * 0.5f)) / w
             val absOff = abs(offset)
             if (absOff <= DEADZONE_FRAC) return 0f
             val mag = ((absOff - DEADZONE_FRAC) / (FULL_STEER_FRAC - DEADZONE_FRAC)).coerceIn(0f, 1f)

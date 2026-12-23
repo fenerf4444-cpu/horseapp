@@ -77,6 +77,9 @@ class SoundEngine(private val context: Context) : TextToSpeech.OnInitListener {
     private val _isAnnouncerBusy = MutableStateFlow(false)
     val isAnnouncerBusy: StateFlow<Boolean> = _isAnnouncerBusy.asStateFlow()
 
+    private val _isAiVoicePlayingFlow = MutableStateFlow(false)
+    val isAiVoicePlayingFlow: StateFlow<Boolean> = _isAiVoicePlayingFlow.asStateFlow()
+
     private val _ttsTurkishAvailable = MutableStateFlow(false)
     val ttsTurkishAvailable: StateFlow<Boolean> = _ttsTurkishAvailable.asStateFlow()
 
@@ -495,6 +498,7 @@ class SoundEngine(private val context: Context) : TextToSpeech.OnInitListener {
             synchronized(speechLock) {
                 isAiAudioPlaying = true
                 isAnnouncerSpeaking = true
+                _isAiVoicePlayingFlow.value = true
                 _isAnnouncerBusy.value = true
             }
             try {
@@ -550,6 +554,7 @@ class SoundEngine(private val context: Context) : TextToSpeech.OnInitListener {
             } finally {
                 synchronized(speechLock) {
                     isAiAudioPlaying = false
+                    _isAiVoicePlayingFlow.value = false
                     if (currentSpeakingId == null) {
                         isAnnouncerSpeaking = false
                         val next = popNextSpeechLocked()
@@ -981,6 +986,7 @@ class SoundEngine(private val context: Context) : TextToSpeech.OnInitListener {
             currentSpeakingPriority = 0
             isAnnouncerSpeaking = false
             isAiAudioPlaying = false
+            _isAiVoicePlayingFlow.value = false
             _isAnnouncerBusy.value = false
         }
         runCatching { tts?.stop() }

@@ -126,15 +126,15 @@ class MainActivity : ComponentActivity() {
                     viewModel.setReinsHeld(true)
                     return true
                 }
-                // +1 shifts lateralN outward (screen LEFT); -1 shifts lateralN inward toward rail (screen RIGHT)
+                // -1 shifts lateralN inward toward rail (screen LEFT); +1 shifts lateralN outward (screen RIGHT)
                 KeyEvent.KEYCODE_A, KeyEvent.KEYCODE_DPAD_LEFT -> {
-                    if (isInitialPress) viewModel.shiftLane(1)
-                    viewModel.setSteerHold(1)
+                    if (isInitialPress) viewModel.shiftLane(-1)
+                    viewModel.setSteerHold(-1)
                     return true
                 }
                 KeyEvent.KEYCODE_D, KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    if (isInitialPress) viewModel.shiftLane(-1)
-                    viewModel.setSteerHold(-1)
+                    if (isInitialPress) viewModel.shiftLane(1)
+                    viewModel.setSteerHold(1)
                     return true
                 }
                 KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_SHIFT_RIGHT, KeyEvent.KEYCODE_F -> {
@@ -326,6 +326,7 @@ private fun DerbiAppRoot(
                 orbitPitchRad = state.orbitPitchRad,
                 orbitDistanceM = state.orbitDistanceM,
                 orbitAutoRotate = state.orbitAutoRotate,
+                autoTvDirectorEnabled = state.autoTvDirectorEnabled,
                 modifier = Modifier
                     .fillMaxSize()
                     .hazeSource(state = hazeState)
@@ -430,6 +431,7 @@ private fun DerbiAppRoot(
                         onSwitchMode = viewModel::setControlMode,
                         onCycleCamera = viewModel::cycleCameraMode,
                         onSelectCamera = viewModel::setCameraMode,
+                        onToggleAutoTvDirector = viewModel::toggleAutoTvDirector,
                         onAdjustOrbit = viewModel::adjustOrbit360,
                         onAdjustOrbitZoom = viewModel::adjustOrbitZoom,
                         onSetOrbitPreset = viewModel::setOrbitPreset,
@@ -437,6 +439,16 @@ private fun DerbiAppRoot(
                         onToggleTuneOverlay = viewModel::toggleTuneOverlay,
                         onUpdateTuning = viewModel::updateTuning,
                         onPauseChanged = viewModel::setRacePaused,
+                        onToggleReplayPause = viewModel::toggleReplayScrubPause,
+                        onSetReplaySpeed = viewModel::setReplayPlaybackSpeed,
+                        onSeekReplayFraction = viewModel::seekReplayFraction,
+                        onJumpReplayPhotoFinish = viewModel::jumpReplayToPhotoFinish,
+                        onOpenResultsFromReplay = {
+                            viewModel.finishReplayAndRestoreResults()
+                            navController.navigate(DerbiRoutes.RESULTS) {
+                                popUpTo(DerbiRoutes.LIVE_RACE) { inclusive = true }
+                            }
+                        },
                         onAbandonRace = {
                             navController.popBackStack(DerbiRoutes.RACES, inclusive = false)
                             viewModel.stopRace()
@@ -449,13 +461,21 @@ private fun DerbiAppRoot(
                         state = state,
                         onPlayAiVerdict = viewModel::playAiVerdictClip,
                         onReplayRace = {
-                            viewModel.startSimulation(startReactionScore = 0.85f, replayMode = true, finalStretchOnly = false)
+                            if (state.replayRecordedFrames.isNotEmpty()) {
+                                viewModel.startReplayWithScrubber(startAtPhotoFinish = false)
+                            } else {
+                                viewModel.startSimulation(startReactionScore = 0.85f, replayMode = true, finalStretchOnly = false)
+                            }
                             navController.navigate(DerbiRoutes.LIVE_RACE) {
                                 popUpTo(DerbiRoutes.RESULTS) { inclusive = true }
                             }
                         },
                         onReplayFinalStretch = {
-                            viewModel.startSimulation(startReactionScore = 0.85f, replayMode = true, finalStretchOnly = true)
+                            if (state.replayRecordedFrames.isNotEmpty()) {
+                                viewModel.startReplayWithScrubber(startAtPhotoFinish = true)
+                            } else {
+                                viewModel.startSimulation(startReactionScore = 0.85f, replayMode = true, finalStretchOnly = true)
+                            }
                             navController.navigate(DerbiRoutes.LIVE_RACE) {
                                 popUpTo(DerbiRoutes.RESULTS) { inclusive = true }
                             }
@@ -476,6 +496,8 @@ private fun DerbiAppRoot(
                         state = state,
                         onBack = { navController.popBackStack() },
                         onClaimQuest = viewModel::claimQuest,
+                        onClaimWeeklyCupGoal = viewModel::claimWeeklyCupGoal,
+                        onBuyStableUpgrade = viewModel::buyStableUpgrade,
                         onBuyScouting = viewModel::buyScoutingReport,
                         onBuyExtraReroll = viewModel::buyExtraRerollPass,
                         onBuyOrEquipCosmetic = viewModel::buyOrEquipCosmetic

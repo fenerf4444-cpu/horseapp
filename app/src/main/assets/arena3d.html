@@ -327,6 +327,11 @@ const cloudSkyCache = new Map();
 let toteCanvas, toteCtx, toteTexture, lastToteUpdateMs = 0;
 let rainLines = null, rainGeo = null;
 const RAIN_COUNT = 680;
+let currentWindSpeedMps = 1.6;
+let currentWindDirRad = 0.4;
+let adaptiveDprScale = 1.0;
+let perfAccumSec = 0;
+let perfFrameCount = 0;
 
 let glbAsset = null;
 let glbMaskTex = null;
@@ -373,9 +378,13 @@ const pPos = new Float32Array(MAX_PARTICLES * 3);
 const pVel = new Float32Array(MAX_PARTICLES * 3);
 const pLife = new Float32Array(MAX_PARTICLES);
 const pMaxLife = new Float32Array(MAX_PARTICLES);
+const pKind = new Uint8Array(MAX_PARTICLES); // 0 = dust/clod/steam, 1 = winner confetti
 let pCursor = 0;
 let pColorDirty = false;
+let prevArenaCamMode = "";
+let lastConfettiClock = -10;
 let particleMesh;
+const CONFETTI_COLORS = [0xffda47, 0x38bdf8, 0x34f5b1, 0xff7a66, 0xffffff, 0xa78bfa];
 const dummyObj = new THREE.Object3D();
 const tmpCol = new THREE.Color();
 
@@ -419,7 +428,7 @@ function initParticles() {
   fxGroup.add(rainLines);
 }
 
-function spawnParticle(x, y, z, vx, vy, vz, hexColor, lifeSec) {
+function spawnParticle(x, y, z, vx, vy, vz, hexColor, lifeSec, kind = 0) {
   const budget = currentQuality === "LOW" ? 450 : (currentQuality === "MEDIUM" ? 950 : MAX_PARTICLES);
   const idx = pCursor % budget;
   pCursor++;
@@ -427,19 +436,46 @@ function spawnParticle(x, y, z, vx, vy, vz, hexColor, lifeSec) {
   pVel[idx * 3] = vx; pVel[idx * 3 + 1] = vy; pVel[idx * 3 + 2] = vz;
   pLife[idx] = lifeSec;
   pMaxLife[idx] = lifeSec;
+  pKind[idx] = kind;
   tmpCol.setHex(hexColor);
   particleMesh.setColorAt(idx, tmpCol);
   pColorDirty = true;
 }
 
+function emitConfettiBurst(x, z, count = 32) {
+  if (!particleMesh) return;
+  const maxC = currentQuality === "LOW" ? Math.min(count, 16) : count;
+  for (let i = 0; i < maxC; i++) {
+    const ang = Math.random() * Math.PI * 2;
+    const rad = 0.3 + Math.random() * 2.2;
+    const spd = 1.6 + Math.random() * 4.4;
+    const col = CONFETTI_COLORS[i % CONFETTI_COLORS.length];
+    spawnParticle(
+      x + Math.cos(ang) * rad,
+      1.6 + Math.random() * 1.4,
+      z + Math.sin(ang) * rad,
+      Math.cos(ang) * spd,
+      3.8 + Math.random() * 3.6,
+      Math.sin(ang) * spd,
+      col,
+      2.6 + Math.random() * 1.8,
+      1
+    );
+  }
+}
+
 function emitHoofParticles(x, z, heading, surface, cond, speedMps, footSign) {
-  let clodHex = surface === "CIM" ? 0x1e4d26 : (surface === "SENTETIK" ? 0x334155 : 0x784f2a);
-  let dustHex = surface === "CIM" ? 0x487844 : (surface === "SENTETIK" ? 0x64748b : 0xb88b58);
-  if (cond === "AGIR") {
-    clodHex = 0x2e1b0d;
-    dustHex = 0x472e19;
-  } else if (cond === "NEMLI") {
-    clodHex = surface === "CIM" ? 0x1f3a1c : 0x5c3c22;
+  let clodHex = surface === "CIM" ? 0x22682f : (surface === "SENTETIK" ? 0x334155 : 0x6b4222);
+  let dustHex = surface === "CIM" ? 0x659958 : (surface === "SENTETIK" ? 0x64748b : 0xc99c62);
+  let splashHex = 0xcce7ff;
+  const isWet = cond === "NEMLI" || cond === "YUMUSAK";
+  const isHeavy = cond === "AGIR";
+  if (isHeavy) {
+    clodHex = 0x2a180b;
+    dustHex = 0x4b311c;
+    splashHex = 0x9ec5e6;
+  } else if (isWet) {
+    clodHex = surface === "CIM" ? 0x1f4520 : 0x52351e;
     dustHex = 0xbfe0ff;
   }
   const fwdX = Math.sin(heading), fwdZ = Math.cos(heading);
@@ -448,33 +484,37 @@ function emitHoofParticles(x, z, heading, surface, cond, speedMps, footSign) {
   const sideSign = footSign || (Math.random() > 0.5 ? 1 : -1);
   const hx = x - fwdX * 0.42 + rightX * sideSign * 0.18;
   const hz = z - fwdZ * 0.42 + rightZ * sideSign * 0.18;
-  const spdFactor = Math.min(1.35, Math.max(0.6, (speedMps || 14) / 14));
+  const spdFactor = Math.min(1.42, Math.max(0.6, (speedMps || 14) / 14));
 
-  // Grounded turf/dirt/mud divots staying tight near the hooves
-  const clodCount = cond === "AGIR" ? 3 : 2;
+  // Crisp surface-specific turf divots / sand grains / mud clods
+  const clodCount = isHeavy ? 4 : (surface === "CIM" ? 3 : 2);
   for (let i = 0; i < clodCount; i++) {
     spawnParticle(
-      hx + (Math.random() - 0.5) * 0.20,
+      hx + (Math.random() - 0.5) * 0.22,
       0.08,
-      hz + (Math.random() - 0.5) * 0.20,
-      backX * (2.2 + Math.random() * 2.0) * spdFactor + (Math.random() - 0.5) * 0.85,
-      (cond === "AGIR" ? 1.35 : 1.05) + Math.random() * 1.45,
-      backZ * (2.2 + Math.random() * 2.0) * spdFactor + (Math.random() - 0.5) * 0.85,
+      hz + (Math.random() - 0.5) * 0.22,
+      backX * (2.3 + Math.random() * 2.2) * spdFactor + (Math.random() - 0.5) * 1.05,
+      (isHeavy ? 1.55 : (surface === "CIM" ? 1.25 : 1.05)) + Math.random() * 1.55,
+      backZ * (2.3 + Math.random() * 2.2) * spdFactor + (Math.random() - 0.5) * 1.05,
       clodHex,
-      0.28 + Math.random() * 0.16
+      0.30 + Math.random() * 0.18,
+      0
     );
   }
-  const mistCount = (cond === "AGIR" || cond === "NEMLI" || surface === "KUM") ? 2 : 1;
+  // Dust plume or glistening wet mud/water splash droplets
+  const mistCount = (isHeavy || isWet || surface === "KUM") ? 3 : 1;
   for (let j = 0; j < mistCount; j++) {
+    const colUse = (isWet || (isHeavy && j === 0)) ? splashHex : dustHex;
     spawnParticle(
-      hx + (Math.random() - 0.5) * 0.28,
-      0.14 + Math.random() * 0.14,
-      hz + (Math.random() - 0.5) * 0.28,
-      backX * (0.9 + Math.random() * 1.2) + (Math.random() - 0.5) * 0.65,
-      (cond === "NEMLI" ? 0.78 : 0.36) + Math.random() * 0.55,
-      backZ * (0.9 + Math.random() * 1.2) + (Math.random() - 0.5) * 0.65,
-      dustHex,
-      0.32 + Math.random() * 0.20
+      hx + (Math.random() - 0.5) * 0.30,
+      0.14 + Math.random() * 0.16,
+      hz + (Math.random() - 0.5) * 0.30,
+      backX * (0.95 + Math.random() * 1.35) + (Math.random() - 0.5) * 0.85,
+      (isWet || isHeavy ? 0.92 : 0.42) + Math.random() * 0.65,
+      backZ * (0.95 + Math.random() * 1.35) + (Math.random() - 0.5) * 0.85,
+      colUse,
+      (isWet || isHeavy ? 0.34 : 0.42) + Math.random() * 0.22,
+      0
     );
   }
 }
@@ -524,19 +564,39 @@ function updateParticles(dt, centerX, centerZ, cond) {
         particleMesh.setMatrixAt(i, dummyObj.matrix);
         continue;
       }
-      pVel[i * 3] *= drag;
-      pVel[i * 3 + 1] -= 9.8 * dt;
-      pVel[i * 3 + 2] *= drag;
-      pPos[i * 3] += pVel[i * 3] * dt;
-      pPos[i * 3 + 1] = Math.max(0.04, pPos[i * 3 + 1] + pVel[i * 3 + 1] * dt);
-      pPos[i * 3 + 2] += pVel[i * 3 + 2] * dt;
+      if (pKind[i] === 1) {
+        const confDrag = Math.max(0.65, 1.0 - 1.55 * dt);
+        pVel[i * 3] *= confDrag;
+        pVel[i * 3 + 1] -= 2.55 * dt;
+        pVel[i * 3 + 2] *= confDrag;
+        const flutter = Math.sin(pLife[i] * 8.5 + i * 1.7) * 0.95;
+        pPos[i * 3] += (pVel[i * 3] + flutter) * dt;
+        pPos[i * 3 + 1] = Math.max(0.05, pPos[i * 3 + 1] + pVel[i * 3 + 1] * dt);
+        pPos[i * 3 + 2] += (pVel[i * 3 + 2] + Math.cos(pLife[i] * 7.2 + i) * 0.7) * dt;
 
-      const frac = Math.max(0, Math.min(1, pLife[i] / pMaxLife[i]));
-      const plumeScale = Math.sin(frac * Math.PI) * 0.85 + 0.08;
-      dummyObj.position.set(pPos[i * 3], pPos[i * 3 + 1], pPos[i * 3 + 2]);
-      dummyObj.scale.setScalar(plumeScale);
-      dummyObj.updateMatrix();
-      particleMesh.setMatrixAt(i, dummyObj.matrix);
+        const frac = Math.max(0, Math.min(1, pLife[i] / pMaxLife[i]));
+        const sc = Math.min(1.0, frac * 3.5);
+        dummyObj.position.set(pPos[i * 3], pPos[i * 3 + 1], pPos[i * 3 + 2]);
+        dummyObj.rotation.set(pLife[i] * 7.5 + i, pLife[i] * 5.3, i * 0.9);
+        dummyObj.scale.set(1.65 * sc, 0.28 * sc, 1.15 * sc);
+        dummyObj.updateMatrix();
+        particleMesh.setMatrixAt(i, dummyObj.matrix);
+      } else {
+        pVel[i * 3] *= drag;
+        pVel[i * 3 + 1] -= 9.8 * dt;
+        pVel[i * 3 + 2] *= drag;
+        pPos[i * 3] += pVel[i * 3] * dt;
+        pPos[i * 3 + 1] = Math.max(0.04, pPos[i * 3 + 1] + pVel[i * 3 + 1] * dt);
+        pPos[i * 3 + 2] += pVel[i * 3 + 2] * dt;
+
+        const frac = Math.max(0, Math.min(1, pLife[i] / pMaxLife[i]));
+        const plumeScale = Math.sin(frac * Math.PI) * 0.85 + 0.08;
+        dummyObj.position.set(pPos[i * 3], pPos[i * 3 + 1], pPos[i * 3 + 2]);
+        dummyObj.rotation.set(0, 0, 0);
+        dummyObj.scale.setScalar(plumeScale);
+        dummyObj.updateMatrix();
+        particleMesh.setMatrixAt(i, dummyObj.matrix);
+      }
     }
     particleMesh.instanceMatrix.needsUpdate = true;
     if (pColorDirty && particleMesh.instanceColor) {
@@ -556,15 +616,18 @@ function updateParticles(dt, centerX, centerZ, cond) {
       const posAttr = rainGeo.getAttribute('position');
       const arr = posAttr.array;
       const fallSpeed = cond === "AGIR" ? 28 : 19;
-      const windX = cond === "AGIR" ? -0.26 : -0.10;
+      const windMag = Math.min(8.5, Math.max(0.5, currentWindSpeedMps || 1.5)) * (cond === "AGIR" ? 0.085 : 0.055);
+      const windX = Math.cos(currentWindDirRad) * windMag;
+      const windZ = Math.sin(currentWindDirRad) * windMag;
       const streakLen = cond === "AGIR" ? 1.15 : 0.80;
       const stepY = fallSpeed * dt;
       const stepX = windX * fallSpeed * dt;
+      const stepZ = windZ * fallSpeed * dt;
       for (let i = 0; i < RAIN_COUNT; i++) {
         const i6 = i * 6;
         let rx = arr[i6] + stepX;
         let ry = arr[i6 + 1] - stepY;
-        let rz = arr[i6 + 2];
+        let rz = arr[i6 + 2] + stepZ;
         if (ry < 0) {
           ry = 22 + Math.random() * 4;
           rx = (Math.random() - 0.5) * 76;
@@ -575,7 +638,7 @@ function updateParticles(dt, centerX, centerZ, cond) {
         arr[i6 + 2] = rz;
         arr[i6 + 3] = rx - windX * streakLen;
         arr[i6 + 4] = ry + streakLen;
-        arr[i6 + 5] = rz - 0.05;
+        arr[i6 + 5] = rz - windZ * streakLen;
       }
       posAttr.needsUpdate = true;
     }
@@ -3090,11 +3153,11 @@ function applyWeatherSurface(surface, cond) {
     const m = activeTrackMesh.material;
     m.map = makeSurfaceTexture(surface, cond);
     m.roughnessMap = makeSurfaceRoughnessTexture(surface, cond);
-    m.roughness = isStorm ? 0.34 : (isRain ? 0.42 : 0.88);
-    m.metalness = isWet ? 0.12 : 0.01;
-    m.clearcoat = isStorm ? 0.54 : (isRain ? 0.68 : 0.0);
-    m.clearcoatRoughness = isStorm ? 0.24 : (isRain ? 0.14 : 0.85);
-    m.envMapIntensity = isStorm ? 1.38 : (isRain ? 1.56 : 0.90);
+    m.roughness = isStorm ? 0.30 : (isRain ? 0.38 : 0.84);
+    m.metalness = isWet ? 0.16 : 0.02;
+    m.clearcoat = isStorm ? 0.64 : (isRain ? 0.76 : 0.0);
+    m.clearcoatRoughness = isStorm ? 0.20 : (isRain ? 0.12 : 0.85);
+    m.envMapIntensity = isStorm ? 1.58 : (isRain ? 1.72 : 0.96);
     m.needsUpdate = true;
   }
   if (activeCompMesh && activeCompMesh.material) {
@@ -3238,46 +3301,46 @@ function applyLighting(mode, cond = currentWeatherCond || "IYI") {
     hoofDust.setSunTint(mode === "NIGHT" ? 0x93c5fd : (mode === "SUNSET" ? 0xffb36b : 0xfff5e4));
   }
   if (renderer) {
-    renderer.toneMappingExposure = mode === "NIGHT" ? 1.32 : (mode === "SUNSET" ? 1.26 : 1.18);
+    renderer.toneMappingExposure = mode === "NIGHT" ? 1.36 : (mode === "SUNSET" ? 1.30 : 1.22);
   }
-  const sunScale = isStorm ? 0.64 : (isRain ? 0.78 : 1.0);
-  const fogBoost = isStorm ? 0.0018 : (isRain ? 0.0010 : 0.0);
+  const sunScale = isStorm ? 0.66 : (isRain ? 0.80 : 1.0);
+  const fogBoost = isStorm ? 0.0017 : (isRain ? 0.0009 : 0.0);
   if (mode === "DAY") {
-    scene.background = new THREE.Color(isStorm ? 0x4a5b6e : (isRain ? 0x7390a8 : 0x62a8e8));
-    scene.fog = new THREE.FogExp2(isStorm ? 0x58687a : (isRain ? 0x8ba2b8 : 0x9fd1f5), 0.00075 + fogBoost);
-    ambientLight.color.setHex(isStorm ? 0xdbe4f0 : 0xffffff);
-    ambientLight.intensity = isStorm ? 0.72 : 0.64;
-    hemiLight.color.setHex(isStorm ? 0xaec0d4 : 0xe6f2ff);
-    hemiLight.groundColor.setHex(0x4b7740);
-    hemiLight.intensity = isStorm ? 0.96 : 1.05;
-    sunLight.color.setHex(isStorm ? 0xedf2f7 : 0xfff8e7);
-    sunLight.intensity = 3.05 * sunScale;
-    if (rimLight) { rimLight.color.setHex(isStorm ? 0xaec0d4 : 0xffe4b5); rimLight.intensity = 1.42 * sunScale; }
-    if (packLight) packLight.intensity = isStorm ? 1.9 : 1.15;
+    scene.background = new THREE.Color(isStorm ? 0x46586b : (isRain ? 0x6f8fa8 : 0x56a3ee));
+    scene.fog = new THREE.FogExp2(isStorm ? 0x526478 : (isRain ? 0x85a0b8 : 0x9cd0f8), 0.00068 + fogBoost);
+    ambientLight.color.setHex(isStorm ? 0xd8e2f0 : 0xf8fbff);
+    ambientLight.intensity = isStorm ? 0.68 : 0.58;
+    hemiLight.color.setHex(isStorm ? 0xaec2d8 : 0xdbeeff);
+    hemiLight.groundColor.setHex(0x416e38);
+    hemiLight.intensity = isStorm ? 1.02 : 1.14;
+    sunLight.color.setHex(isStorm ? 0xeef3f9 : 0xfff3d6);
+    sunLight.intensity = 3.28 * sunScale;
+    if (rimLight) { rimLight.color.setHex(isStorm ? 0xbad0e8 : 0xffe0a8); rimLight.intensity = 1.68 * sunScale; }
+    if (packLight) packLight.intensity = isStorm ? 2.1 : 1.28;
   } else if (mode === "SUNSET") {
-    scene.background = new THREE.Color(isStorm ? 0x3b313f : 0x5b2456);
-    scene.fog = new THREE.FogExp2(isStorm ? 0x4b3d4a : (isRain ? 0x6e4756 : 0x8c4048), 0.00085 + fogBoost);
-    ambientLight.color.setHex(isStorm ? 0xdbe4f0 : 0xfef08a);
-    ambientLight.intensity = 0.62;
-    hemiLight.color.setHex(isStorm ? 0xaec0d4 : 0xfdba74);
-    hemiLight.groundColor.setHex(0x453528);
-    hemiLight.intensity = 1.02;
-    sunLight.color.setHex(isStorm ? 0xe7e5e4 : 0xffb347);
-    sunLight.intensity = 3.10 * sunScale;
-    if (rimLight) { rimLight.color.setHex(0xffd28a); rimLight.intensity = 1.92 * sunScale; }
-    if (packLight) packLight.intensity = isStorm ? 2.6 : 2.1;
+    scene.background = new THREE.Color(isStorm ? 0x382c3d : 0x541d52);
+    scene.fog = new THREE.FogExp2(isStorm ? 0x49384a : (isRain ? 0x6d4252 : 0x923d46), 0.00078 + fogBoost);
+    ambientLight.color.setHex(isStorm ? 0xdbe4f0 : 0xffe79e);
+    ambientLight.intensity = 0.56;
+    hemiLight.color.setHex(isStorm ? 0xaec0d4 : 0xffaa68);
+    hemiLight.groundColor.setHex(0x3f2e22);
+    hemiLight.intensity = 1.12;
+    sunLight.color.setHex(isStorm ? 0xe7e5e4 : 0xffa63b);
+    sunLight.intensity = 3.38 * sunScale;
+    if (rimLight) { rimLight.color.setHex(0xffcb78); rimLight.intensity = 2.28 * sunScale; }
+    if (packLight) packLight.intensity = isStorm ? 2.8 : 2.35;
   } else {
-    scene.background = new THREE.Color(isStorm ? 0x0f1d36 : 0x132952);
-    scene.fog = new THREE.FogExp2(isStorm ? 0x1e3048 : (isRain ? 0x1a345c : 0x152d59), 0.00085 + fogBoost);
-    ambientLight.color.setHex(0xd6ebff);
-    ambientLight.intensity = isStorm ? 0.74 : 0.76;
-    hemiLight.color.setHex(isStorm ? 0x94b4d8 : 0xa5d1ff);
-    hemiLight.groundColor.setHex(0x264f32);
-    hemiLight.intensity = 1.08;
-    sunLight.color.setHex(0xf8fbff);
-    sunLight.intensity = 2.85 * (isStorm ? 0.76 : (isRain ? 0.88 : 1.0));
-    if (rimLight) { rimLight.color.setHex(0xbae6fd); rimLight.intensity = 1.45; }
-    if (packLight) packLight.intensity = isStorm ? 3.8 : 3.6;
+    scene.background = new THREE.Color(isStorm ? 0x0c1930 : 0x0f244c);
+    scene.fog = new THREE.FogExp2(isStorm ? 0x1a2c44 : (isRain ? 0x173158 : 0x142c57), 0.00076 + fogBoost);
+    ambientLight.color.setHex(0xd4eaff);
+    ambientLight.intensity = isStorm ? 0.70 : 0.72;
+    hemiLight.color.setHex(isStorm ? 0x90b2d8 : 0x9fd0ff);
+    hemiLight.groundColor.setHex(0x214a2f);
+    hemiLight.intensity = 1.16;
+    sunLight.color.setHex(0xf4f9ff);
+    sunLight.intensity = 3.10 * (isStorm ? 0.78 : (isRain ? 0.90 : 1.0));
+    if (rimLight) { rimLight.color.setHex(0xa8e0ff); rimLight.intensity = 1.82; }
+    if (packLight) packLight.intensity = isStorm ? 4.2 : 4.0;
   }
 }
 
@@ -3311,6 +3374,12 @@ function applyQuality(q) {
 function handleArenaUpdate(payload) {
   const prevCam = cameraMode;
   latestFrame = payload;
+  if (typeof payload.windSpeedMps === 'number') {
+    currentWindSpeedMps = payload.windSpeedMps;
+  }
+  if (typeof payload.windDirectionDeg === 'number') {
+    currentWindDirRad = payload.windDirectionDeg * (Math.PI / 180);
+  }
   if (payload.cameraMode) {
     cameraMode = payload.cameraMode;
     const isChaseCam = (m) => m === "CHASE" || m === "CHASE_WIDE" || m === "HERO_FINAL_200";
@@ -3356,9 +3425,18 @@ function handleArenaUpdate(payload) {
     applyWeatherSurface(surface, cond);
   }
 
-  // Open split starting gate doors symmetrically + turn beacon green on race release
+  // Open split starting gate doors with snappy damped spring overshoot + green beacon on release
   const elapsedSec = payload.elapsedSec ?? 0;
-  const doorAngle = (cameraMode === "START_GATE") ? 0 : Math.min(1.50, elapsedSec * 3.4);
+  let doorAngle = 0;
+  if (cameraMode !== "START_GATE") {
+    const tOpen = Math.max(0, elapsedSec);
+    if (tOpen < 1.2) {
+      doorAngle = 1.48 * (1 - Math.exp(-9.2 * tOpen) * Math.cos(10.5 * tOpen));
+    } else {
+      doorAngle = 1.48;
+    }
+    doorAngle = Math.max(0, Math.min(1.64, doorAngle));
+  }
   for (const door of gateDoors) {
     door.rotation.y = doorAngle * (door.userData.dir || 1);
   }
@@ -3372,7 +3450,7 @@ function handleArenaUpdate(payload) {
     venueBeaconMat.color.setHex(cameraMode === "START_GATE" ? 0xef4444 : 0x22c55e);
   }
   if (venueGlbLoaded) {
-    venueGateGroup.visible = (cameraMode === "START_GATE") || (cameraMode !== "LOBBY_AMBIENT" && elapsedSec < 4.5);
+    venueGateGroup.visible = (cameraMode === "START_GATE") || (cameraMode !== "LOBBY_AMBIENT" && elapsedSec < 6.0);
   }
 
   const leaderTxt = payload.leaderLabel || "Yarış Başladı";
@@ -3599,12 +3677,12 @@ function initThreeArena() {
     sunLight.position.set(45, 70, 35);
     sunLight.castShadow = true;
     sunLight.shadow.mapSize.set(2048, 2048);
-    sunLight.shadow.bias = -0.00025;
-    sunLight.shadow.normalBias = 0.018;
-    const d = 32;
+    sunLight.shadow.bias = -0.00018;
+    sunLight.shadow.normalBias = 0.014;
+    const d = 23;
     sunLight.shadow.camera.left = -d; sunLight.shadow.camera.right = d;
     sunLight.shadow.camera.top = d; sunLight.shadow.camera.bottom = -d;
-    sunLight.shadow.camera.near = 10; sunLight.shadow.camera.far = 165;
+    sunLight.shadow.camera.near = 10; sunLight.shadow.camera.far = 155;
     scene.add(sunLight);
     scene.add(sunLight.target);
 
@@ -3705,16 +3783,43 @@ function initThreeArena() {
       const focusX = playerVis ? playerVis.x : 0;
       const focusZ = playerVis ? playerVis.z : (venueGlbLoaded ? 129 : -125);
       if (!isFrozen) {
+        if (cameraMode === "PODIUM") {
+          if (prevArenaCamMode !== "PODIUM") {
+            emitConfettiBurst(focusX, focusZ, 68);
+            lastConfettiClock = ambientClock;
+          } else if (ambientClock - lastConfettiClock > 0.34) {
+            emitConfettiBurst(focusX, focusZ, 18);
+            lastConfettiClock = ambientClock;
+          }
+        } else if (latestFrame?.isCooldown && prevArenaCamMode !== "PODIUM" && ambientClock - lastConfettiClock > 0.85) {
+          emitConfettiBurst(focusX, focusZ, 44);
+          lastConfettiClock = ambientClock;
+        }
+        prevArenaCamMode = cameraMode;
+
         updateParticles(dt, focusX, focusZ, latestFrame?.cond || "IYI");
         if (hoofDust) {
           hoofDust.update(dt, (window.innerHeight || 800) * 0.72);
         }
         if (venueCrowd) {
           const remC = latestFrame?.remainingM ?? 999;
-          const crowdExcite = (cameraMode === "PODIUM" || remC <= 320 || latestFrame?.isFlow)
-            ? 0.92
-            : (cameraMode === "LOBBY_AMBIENT" ? 0.35 : 0.56);
+          const pSpdKmh = latestFrame?.playerSpeedKmh ?? 0;
+          const crowdExcite = (cameraMode === "PODIUM" || latestFrame?.isCooldown)
+            ? 1.0
+            : (remC <= 400 || latestFrame?.isFlow || latestFrame?.isFinal30m)
+              ? 0.94
+              : (pSpdKmh > 60 ? 0.76 : (cameraMode === "LOBBY_AMBIENT" ? 0.38 : 0.56));
           venueCrowd.update(ambientClock, crowdExcite);
+        }
+        if (venueFloodHaloMat && currentLighting !== "DAY") {
+          const isPodiumGlow = cameraMode === "PODIUM" || latestFrame?.isCooldown;
+          const baseHalo = currentLighting === "NIGHT" ? (isPodiumGlow ? 0.42 : 0.34) : 0.19;
+          venueFloodHaloMat.opacity = baseHalo + Math.sin(ambientClock * (isPodiumGlow ? 3.2 : 1.15)) * (isPodiumGlow ? 0.08 : 0.035);
+        }
+        if (venueFloodBeamMat && currentLighting !== "DAY") {
+          const isPodiumBeam = cameraMode === "PODIUM" || latestFrame?.isCooldown;
+          const baseBeam = currentLighting === "NIGHT" ? (isPodiumBeam ? 0.115 : 0.078) : 0.036;
+          venueFloodBeamMat.opacity = baseBeam + Math.sin(ambientClock * (isPodiumBeam ? 2.8 : 0.95) + 0.8) * (isPodiumBeam ? 0.025 : 0.012);
         }
       }
       if (skyDome) skyDome.position.set(focusX, 0, focusZ);
@@ -3823,16 +3928,19 @@ function initThreeArena() {
           _desiredLook.set(px + fwdX * 0.15, 1.24, pz + fwdZ * 0.15);
           targetFov = 46;
         } else if (cameraMode === "LOBBY_AMBIENT") {
-          const sweep = Math.sin(ambientClock * 0.42) * 0.62;
-          const distSide = 4.55 + sweep * 0.85;
-          const distFwd = 3.45 - sweep * 0.90;
+          const sweep = Math.sin(ambientClock * 0.42) * 0.58;
+          const distSide = 5.15 + sweep * 0.85;
+          const distFwd = 3.65 - sweep * 0.90;
+          const isPortrait = camera.aspect < 0.78;
           _desiredCam.set(
             px + fwdX * distFwd + rightX * distSide,
-            1.96 + Math.sin(ambientClock * 0.55) * 0.16 + lobbyHopLift * 0.25,
+            (isPortrait ? 2.15 : 1.98) + Math.sin(ambientClock * 0.55) * 0.14 + lobbyHopLift * 0.25,
             pz + fwdZ * distFwd + rightZ * distSide
           );
-          _desiredLook.set(px + fwdX * 0.95, 1.42 + lobbyHopLift * 0.35, pz + fwdZ * 0.95);
-          targetFov = 48;
+          // Aim lower in portrait mode so the horse sits cleanly inside the upper hero showcase above the docked menu
+          const lookY = (isPortrait ? 0.22 : 1.18) + lobbyHopLift * 0.35;
+          _desiredLook.set(px + fwdX * 0.75, lookY, pz + fwdZ * 0.75);
+          targetFov = isPortrait ? 52 : 48;
         } else if (cameraMode === "START_GATE") {
           _desiredCam.set(allCenterX + fwdX * 11.4 + rightX * 6.8, 3.55, allCenterZ + fwdZ * 11.4 + rightZ * 6.8);
           _desiredLook.set(allCenterX + fwdX * 0.5, 1.45, allCenterZ + fwdZ * 0.5);
@@ -3978,6 +4086,9 @@ function initThreeArena() {
         if (camera.aspect < 0.75 && cameraMode !== "TV_BROADCAST" && cameraMode !== "HELICAM") {
           targetFov = Math.min(84, targetFov + 5);
         }
+        if (latestFrame.isFlow && !latestFrame.isCooldown && (cameraMode === "CHASE" || cameraMode === "CHASE_WIDE" || cameraMode === "HERO_FINAL_200")) {
+          targetFov = Math.min(86, targetFov + 2.2);
+        }
         if (whipCinematicBoost > 0.01 && cameraMode !== "LOBBY_AMBIENT" && cameraMode !== "START_GATE" && cameraMode !== "PODIUM") {
           targetFov = Math.min(88, targetFov + whipCinematicBoost * 5.5);
         }
@@ -4014,9 +4125,9 @@ function initThreeArena() {
         camRoll += (targetRoll - camRoll) * (1 - Math.exp(-dt / 0.11));
         camera.rotation.z += camRoll;
 
-        // Snap shadow frustum center to shadow-map texel grid to eliminate shadow shimmer
+        // Snap tighter shadow frustum (46m box) to shadow-map texel grid for crisp hoof shadows without shimmer
         const shadowRes = currentQuality === "HIGH" ? 2048.0 : 1024.0;
-        const texelStep = 64.0 / shadowRes;
+        const texelStep = 46.0 / shadowRes;
         const snapX = Math.round(px / texelStep) * texelStep;
         const snapZ = Math.round(pz / texelStep) * texelStep;
         if (currentLighting === "SUNSET") {
@@ -4040,6 +4151,27 @@ function initThreeArena() {
       }
 
       renderer.render(scene, camera);
+
+      // Gentle adaptive DPR throttling to keep mobile frame pacing smooth without visual pop
+      perfAccumSec += dt;
+      perfFrameCount++;
+      if (perfFrameCount >= 48) {
+        const avgMs = (perfAccumSec / perfFrameCount) * 1000;
+        perfAccumSec = 0;
+        perfFrameCount = 0;
+        const baseMax = currentQuality === "LOW" ? 1.0 : (currentQuality === "MEDIUM" ? 1.35 : 2.0);
+        const deviceMax = Math.min(window.devicePixelRatio || 1, baseMax);
+        let nextScale = adaptiveDprScale;
+        if (avgMs > 30 && adaptiveDprScale > 0.72) {
+          nextScale = Math.max(0.72, adaptiveDprScale - 0.14);
+        } else if (avgMs < 18 && adaptiveDprScale < 1.0) {
+          nextScale = Math.min(1.0, adaptiveDprScale + 0.07);
+        }
+        if (Math.abs(nextScale - adaptiveDprScale) > 0.03) {
+          adaptiveDprScale = nextScale;
+          renderer.setPixelRatio(Math.max(0.9, deviceMax * adaptiveDprScale));
+        }
+      }
 
       if (!verifiedFirstFrame) {
         verifiedFirstFrame = true;

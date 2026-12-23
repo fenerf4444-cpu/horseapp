@@ -38,6 +38,8 @@ import com.example.simulation.PlayerInputFrame
 import com.example.simulation.RaceEvent
 import com.example.simulation.RaceEventType
 import com.example.simulation.RaceSimulationEngine
+import com.example.simulation.ReplayFrame
+import com.example.simulation.ReplayHorsePose
 import com.example.simulation.SimConfig
 import com.example.simulation.SimTuningConfig
 import com.example.simulation.SimulationSnapshot
@@ -96,13 +98,19 @@ data class DerbiUiState(
     val lobbyShowcaseCond: TrackCondition = TrackCondition.IYI,
     val lobbyShowcaseLighting: LightingMode = LightingMode.DAY,
     val selectedCameraMode: ArenaCameraMode = ArenaCameraMode.CHASE,
+    val autoTvDirectorEnabled: Boolean = false,
     val orbitYawRad: Float = 0.68f,
     val orbitPitchRad: Float = 0.28f,
     val orbitDistanceM: Float = 5.4f,
     val orbitAutoRotate: Boolean = false,
     val lobbyShowcaseHopTick: Int = 0,
     val aiGateAudioState: AiAudioUiState = AiAudioUiState.Idle,
-    val aiVerdictAudioState: AiAudioUiState = AiAudioUiState.Idle
+    val aiVerdictAudioState: AiAudioUiState = AiAudioUiState.Idle,
+    val replayRecordedFrames: List<ReplayFrame> = emptyList(),
+    val replayTimelineIndex: Int = 0,
+    val replayScrubPaused: Boolean = false,
+    val replayPlaybackSpeed: Float = 1f,
+    val isLiveAiVoiceActive: Boolean = false
 )
 
 class DerbiViewModel(application: Application) : AndroidViewModel(application) {
@@ -118,12 +126,15 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
 
     private val aiAudioService = AiRaceAudioService()
     private var gateAudioJob: Job? = null
+    private var midRaceAudioJob: Job? = null
     private var stretchAudioJob: Job? = null
     private var wireAudioJob: Job? = null
     private var verdictAudioJob: Job? = null
     private var preparedGateKey: String? = null
     private var raceStartedWallMs: Long = 0L
     private var gateAiDelivered: Boolean = false
+    private var midRaceAiRequested: Boolean = false
+    private var midRaceAiPlayed: Boolean = false
     private var stretchAiRequested: Boolean = false
     private var stretchAiAudio: AiGeneratedAudio? = null
     private var stretchAiPlayed: Boolean = false
@@ -134,6 +145,9 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
     private var wireWaitingSinceMs: Long = 0L
     private var simEngine: RaceSimulationEngine? = null
     private var simJob: Job? = null
+    private var replayScrubJob: Job? = null
+    private val recordingFrames = ArrayList<ReplayFrame>(900)
+    private var lastRecordedSnapshotTemplate: SimulationSnapshot? = null
     private var lastSeed: Long = System.currentTimeMillis()
     private var lastStartReaction: Float = 0.75f
     private var photoShutterFired: Boolean = false
@@ -144,7 +158,18 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             val loadedCareer = careerRepo.loadProfile()
-            _uiState.update { it.copy(careerProfile = loadedCareer) }
+            val rolledCup = CareerEngine.rollWeeklyCupIfNeeded(loadedCareer.weeklyCup)
+            val normalizedCareer = if (rolledCup != loadedCareer.weeklyCup) {
+                loadedCareer.copy(weeklyCup = rolledCup).also { careerRepo.saveProfile(it) }
+            } else {
+                loadedCareer
+            }
+            _uiState.update { it.copy(careerProfile = normalizedCareer) }
+        }
+        viewModelScope.launch {
+            soundEngine.isAiVoicePlayingFlow.collect { active ->
+                _uiState.update { it.copy(isLiveAiVoiceActive = active) }
+            }
         }
         viewModelScope.launch {
             settingsRepo.settingsFlow.collect { s ->
@@ -397,11 +422,19 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
         lastSeed = seed
         lastStartReaction = startReactionScore
         photoShutterFired = false
+        simJob?.cancel()
+        simJob = null
+        replayScrubJob?.cancel()
+        replayScrubJob = null
+        midRaceAudioJob?.cancel()
+        midRaceAudioJob = null
         stretchAudioJob?.cancel()
         stretchAudioJob = null
         wireAudioJob?.cancel()
         wireAudioJob = null
         verdictAudioJob?.cancel()
+        midRaceAiRequested = false
+        midRaceAiPlayed = false
         stretchAiRequested = false
         stretchAiAudio = null
         stretchAiPlayed = false
@@ -411,7 +444,20 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
         wireAiPlayed = false
         wireWaitingSinceMs = 0L
         if (!replayMode) {
-            _uiState.update { it.copy(aiVerdictAudioState = AiAudioUiState.Idle) }
+            recordingFrames.clear()
+            lastRecordedSnapshotTemplate = null
+            _uiState.update {
+                it.copy(
+                    aiVerdictAudioState = AiAudioUiState.Idle,
+                    replayRecordedFrames = emptyList(),
+                    replayTimelineIndex = 0,
+                    replayScrubPaused = false,
+                    replayPlaybackSpeed = 1f
+                )
+            }
+        } else if (_uiState.value.replayRecordedFrames.isNotEmpty() && lastRecordedSnapshotTemplate != null) {
+            startReplayWithScrubber(startAtPhotoFinish = finalStretchOnly)
+            return
         }
 
         val track = OvalTrack.fromProfile(_uiState.value.selectedHippodrome?.profile)
@@ -424,7 +470,8 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
             tuning = _uiState.value.tuningConfig,
             simplifiedDifficulty = _uiState.value.settings.simplifiedControls,
             difficultyPreset = _uiState.value.settings.difficultyPreset,
-            startReactionScore = startReactionScore
+            startReactionScore = startReactionScore,
+            playerStablePerks = _uiState.value.careerProfile.toStablePerks()
         )
         if (replayMode) {
             engine.enableReplay(_uiState.value.lastReplayFrames)
@@ -560,8 +607,33 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
                         val leadProgress = ((latestSnap.horses.firstOrNull()?.distanceMeters ?: latestSnap.playerHorse.distanceMeters) /
                             latestSnap.raceDistanceMeters.coerceAtLeast(1)).coerceIn(0f, 1f)
 
-                        // Pre-generate real Gemini AI live stretch & finish wire broadcast calls cleanly ahead of cue
+                        // Record 20Hz replay poses (every 6 ticks of 120Hz) for instant slow-motion scrubbing
+                        if (!_uiState.value.isReplayMode && (latestSnap.tick % 6 == 0 || latestSnap.isFinished)) {
+                            recordingFrames.add(captureReplayFrame(latestSnap))
+                            lastRecordedSnapshotTemplate = latestSnap
+                        }
+
+                        // Pre-generate real Gemini AI live mid-race, stretch & finish wire broadcast calls cleanly
                         if (!_uiState.value.isReplayMode && race != null) {
+                            if (!midRaceAiRequested && leadProgress >= 0.30f && leadProgress < 0.62f && !latestSnap.isPostFinishCooldown) {
+                                midRaceAiRequested = true
+                                val snapForMid = latestSnap
+                                midRaceAudioJob = viewModelScope.launch {
+                                    runCatching {
+                                        aiAudioService.generateMidRaceCallAudio(race, snapForMid)
+                                    }.onSuccess { audio ->
+                                        val nowLead = ((_uiState.value.liveSnapshot?.horses?.firstOrNull()?.distanceMeters ?: 0f) /
+                                            (snapForMid.raceDistanceMeters.coerceAtLeast(1))).coerceIn(0f, 1f)
+                                        if (!midRaceAiPlayed && !stretchAiPlayed && !wireAiPlayed &&
+                                            nowLead < 0.72f && simEngine != null && !_uiState.value.isRacePaused &&
+                                            !soundEngine.isAiVoiceActive()
+                                        ) {
+                                            midRaceAiPlayed = true
+                                            soundEngine.playAiAudioClip(audio, showSubtitle = true, interruptTts = true)
+                                        }
+                                    }
+                                }
+                            }
                             if (!stretchAiRequested && leadProgress >= 0.54f && !latestSnap.isPostFinishCooldown) {
                                 stretchAiRequested = true
                                 val snapForStretch = latestSnap
@@ -769,18 +841,21 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
                 perfectWhipCount = snap.perfectWhipCount,
                 perfectStart = snap.perfectStartAchieved,
                 usedRandomMount = mount.usedRandomMount,
-                wasManualMode = state.controlMode != JockeyControlMode.AI_OTOMATIK
+                wasManualMode = state.controlMode != JockeyControlMode.AI_OTOMATIK,
+                playerFinishTimeSeconds = snap.playerHorse.finishTimeSeconds
             )
             viewModelScope.launch { careerRepo.saveProfile(updatedProfile) }
             if (snap.playerHorse.rank <= 3) soundEngine.playVictoryJingle()
 
+            val frozenFrames = recordingFrames.toList()
             _uiState.update {
                 it.copy(
                     careerProfile = updatedProfile,
                     lastRewardBreakdown = breakdown,
                     postRaceDiagnosisTr = RaceSimulationEngine.buildPostRaceAnalysis(snap),
                     lastReplaySeed = lastSeed,
-                    lastReplayFrames = snap.replayFrames
+                    lastReplayFrames = snap.replayFrames,
+                    replayRecordedFrames = frozenFrames
                 )
             }
 
@@ -970,8 +1045,12 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
     fun stopRace() {
         simJob?.cancel()
         simJob = null
+        replayScrubJob?.cancel()
+        replayScrubJob = null
         gateAudioJob?.cancel()
         gateAudioJob = null
+        midRaceAudioJob?.cancel()
+        midRaceAudioJob = null
         stretchAudioJob?.cancel()
         stretchAudioJob = null
         wireAudioJob?.cancel()
@@ -987,9 +1066,216 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 liveSnapshot = null,
                 isRacePaused = false,
+                isReplayMode = false,
+                isFinalStretchReplay = false,
+                replayScrubPaused = false,
                 showTuneOverlay = false,
+                autoTvDirectorEnabled = false,
                 aiGateAudioState = AiAudioUiState.Idle,
                 aiVerdictAudioState = AiAudioUiState.Idle
+            )
+        }
+    }
+
+    private fun captureReplayFrame(snap: SimulationSnapshot): ReplayFrame {
+        return ReplayFrame(
+            tick = snap.tick,
+            elapsedSeconds = snap.elapsedSeconds,
+            isFinal30mPhotoZone = snap.isFinal30mPhotoZone,
+            isSlowMoPhotoFinish = snap.isSlowMoPhotoFinish,
+            poses = snap.horses.map { h ->
+                ReplayHorsePose(
+                    compoundId = h.runner.compoundId,
+                    rank = h.rank,
+                    distanceMeters = h.distanceMeters,
+                    trackS = h.trackS,
+                    lateralN = h.lateralN,
+                    worldX = h.worldX,
+                    worldZ = h.worldZ,
+                    yawRad = h.yawRad,
+                    leanRad = h.leanRad,
+                    headYawRad = h.headYawRad,
+                    speedMps = h.speedMps,
+                    stamina = h.stamina,
+                    stridePhase = h.stridePhase,
+                    strideFreqHz = h.strideFreqHz,
+                    animState = h.animState,
+                    whipTimer = h.whipTimer,
+                    draftBonus = h.draftBonus,
+                    isBoxedIn = h.isBoxedIn,
+                    finishTimeSeconds = h.finishTimeSeconds
+                )
+            }
+        )
+    }
+
+    private fun buildSnapshotFromReplayFrame(frame: ReplayFrame): SimulationSnapshot? {
+        val tmpl = lastRecordedSnapshotTemplate ?: return null
+        val poseById = frame.poses.associateBy { it.compoundId }
+        val rebuiltHorses = tmpl.horses.map { h ->
+            val p = poseById[h.runner.compoundId] ?: return@map h
+            h.copy(
+                rank = p.rank,
+                distanceMeters = p.distanceMeters,
+                trackS = p.trackS,
+                lateralN = p.lateralN,
+                worldX = p.worldX,
+                worldZ = p.worldZ,
+                yawRad = p.yawRad,
+                leanRad = p.leanRad,
+                headYawRad = p.headYawRad,
+                speedMps = p.speedMps,
+                stamina = p.stamina,
+                stridePhase = p.stridePhase,
+                strideFreqHz = p.strideFreqHz,
+                animState = p.animState,
+                whipTimer = p.whipTimer,
+                draftBonus = p.draftBonus,
+                isBoxedIn = p.isBoxedIn,
+                finishTimeSeconds = p.finishTimeSeconds
+            )
+        }.sortedBy { it.rank }
+        val rebuiltPlayer = rebuiltHorses.firstOrNull { it.isPlayer } ?: tmpl.playerHorse
+        return tmpl.copy(
+            tick = frame.tick,
+            elapsedSeconds = frame.elapsedSeconds,
+            horses = rebuiltHorses,
+            playerHorse = rebuiltPlayer,
+            isFinal30mPhotoZone = frame.isFinal30mPhotoZone,
+            isSlowMoPhotoFinish = frame.isSlowMoPhotoFinish,
+            isPhotoFreezeFrame = false,
+            isPostFinishCooldown = false,
+            isFinished = false
+        )
+    }
+
+    fun startReplayWithScrubber(startAtPhotoFinish: Boolean = false) {
+        val frames = _uiState.value.replayRecordedFrames
+        if (frames.isEmpty() || lastRecordedSnapshotTemplate == null) return
+        simJob?.cancel()
+        simJob = null
+        replayScrubJob?.cancel()
+        simEngine = null
+        soundEngine.stopSpeech()
+        soundEngine.stopRaceAudioLoops()
+
+        val startIdx = if (startAtPhotoFinish) {
+            val photoIdx = frames.indexOfFirst { it.isFinal30mPhotoZone || it.isSlowMoPhotoFinish }
+            if (photoIdx >= 0) photoIdx else (frames.size - 1 - 65).coerceAtLeast(0)
+        } else {
+            0
+        }
+        val initialSpeed = if (startAtPhotoFinish) 0.5f else 1f
+        val snap = buildSnapshotFromReplayFrame(frames[startIdx]) ?: return
+
+        _uiState.update {
+            it.copy(
+                isRacePaused = false,
+                isReplayMode = true,
+                isFinalStretchReplay = startAtPhotoFinish,
+                replayTimelineIndex = startIdx,
+                replayScrubPaused = false,
+                replayPlaybackSpeed = initialSpeed,
+                liveSnapshot = snap
+            )
+        }
+
+        replayScrubJob = viewModelScope.launch {
+            var floatIdx = startIdx.toFloat()
+            var lastNs = System.nanoTime()
+            while (isActive) {
+                val nowNs = System.nanoTime()
+                val dt = ((nowNs - lastNs) / 1_000_000_000f).coerceIn(0f, 0.08f)
+                lastNs = nowNs
+                val st = _uiState.value
+                if (!st.isReplayMode || st.replayRecordedFrames.isEmpty()) break
+                if (!st.replayScrubPaused && !st.isRacePaused) {
+                    // Frames recorded at 20Hz -> advance floatIdx at 20 * speed frames/sec
+                    floatIdx = (floatIdx + dt * 20f * st.replayPlaybackSpeed).coerceIn(0f, st.replayRecordedFrames.lastIndex.toFloat())
+                    val targetIdx = floatIdx.toInt()
+                    if (targetIdx != st.replayTimelineIndex) {
+                        val nextSnap = buildSnapshotFromReplayFrame(st.replayRecordedFrames[targetIdx])
+                        if (nextSnap != null) {
+                            _uiState.update {
+                                it.copy(
+                                    replayTimelineIndex = targetIdx,
+                                    liveSnapshot = nextSnap
+                                )
+                            }
+                        }
+                    }
+                    if (targetIdx >= st.replayRecordedFrames.lastIndex) {
+                        _uiState.update { it.copy(replayScrubPaused = true) }
+                    }
+                } else {
+                    floatIdx = st.replayTimelineIndex.toFloat()
+                }
+                delay(16L)
+            }
+        }
+    }
+
+    fun toggleReplayScrubPause() {
+        soundEngine.playUiClick()
+        _uiState.update { state ->
+            val atEnd = state.replayRecordedFrames.isNotEmpty() && state.replayTimelineIndex >= state.replayRecordedFrames.lastIndex
+            if (atEnd && state.replayScrubPaused) {
+                val snap = buildSnapshotFromReplayFrame(state.replayRecordedFrames.first())
+                state.copy(replayTimelineIndex = 0, replayScrubPaused = false, liveSnapshot = snap ?: state.liveSnapshot)
+            } else {
+                state.copy(replayScrubPaused = !state.replayScrubPaused)
+            }
+        }
+    }
+
+    fun setReplayPlaybackSpeed(speed: Float) {
+        soundEngine.playUiClick()
+        val clamped = speed.coerceIn(0.25f, 2f)
+        _uiState.update { it.copy(replayPlaybackSpeed = clamped, replayScrubPaused = false) }
+    }
+
+    fun seekReplayFraction(fraction: Float) {
+        val frames = _uiState.value.replayRecordedFrames
+        if (frames.isEmpty()) return
+        val idx = (fraction.coerceIn(0f, 1f) * frames.lastIndex).toInt().coerceIn(0, frames.lastIndex)
+        val snap = buildSnapshotFromReplayFrame(frames[idx]) ?: return
+        _uiState.update {
+            it.copy(
+                replayTimelineIndex = idx,
+                liveSnapshot = snap
+            )
+        }
+    }
+
+    fun jumpReplayToPhotoFinish() {
+        val frames = _uiState.value.replayRecordedFrames
+        if (frames.isEmpty()) return
+        soundEngine.playUiClick()
+        val photoIdx = frames.indexOfFirst { it.isFinal30mPhotoZone || it.isSlowMoPhotoFinish }
+        val targetIdx = if (photoIdx >= 0) photoIdx else (frames.size - 1 - 65).coerceAtLeast(0)
+        val snap = buildSnapshotFromReplayFrame(frames[targetIdx]) ?: return
+        _uiState.update {
+            it.copy(
+                replayTimelineIndex = targetIdx,
+                replayPlaybackSpeed = 0.5f,
+                replayScrubPaused = false,
+                selectedCameraMode = ArenaCameraMode.PHOTO_FINISH,
+                liveSnapshot = snap
+            )
+        }
+    }
+
+    fun finishReplayAndRestoreResults() {
+        replayScrubJob?.cancel()
+        replayScrubJob = null
+        soundEngine.stopRaceAudioLoops()
+        val finalSnap = lastRecordedSnapshotTemplate ?: _uiState.value.liveSnapshot
+        _uiState.update {
+            it.copy(
+                isReplayMode = false,
+                isFinalStretchReplay = false,
+                replayScrubPaused = false,
+                liveSnapshot = finalSnap
             )
         }
     }
@@ -1032,13 +1318,26 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { state ->
             val idx = order.indexOf(state.selectedCameraMode)
             val next = order[(idx + 1) % order.size]
-            state.copy(selectedCameraMode = next)
+            state.copy(selectedCameraMode = next, autoTvDirectorEnabled = false)
         }
     }
 
     fun setCameraMode(mode: ArenaCameraMode) {
         soundEngine.playUiClick()
-        _uiState.update { it.copy(selectedCameraMode = mode) }
+        _uiState.update { it.copy(selectedCameraMode = mode, autoTvDirectorEnabled = false) }
+    }
+
+    fun toggleAutoTvDirector() {
+        soundEngine.playUiClick()
+        _uiState.update { state ->
+            val enable = !state.autoTvDirectorEnabled
+            val nextCam = if (enable && state.selectedCameraMode == ArenaCameraMode.ORBIT_360) {
+                ArenaCameraMode.TV_BROADCAST
+            } else {
+                state.selectedCameraMode
+            }
+            state.copy(autoTvDirectorEnabled = enable, selectedCameraMode = nextCam)
+        }
     }
 
     fun adjustOrbit360(deltaYawRad: Float, deltaPitchRad: Float) {
@@ -1066,6 +1365,7 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 selectedCameraMode = ArenaCameraMode.ORBIT_360,
+                autoTvDirectorEnabled = false,
                 orbitYawRad = yawRad,
                 orbitPitchRad = pitchRad.coerceIn(0.08f, 1.18f),
                 orbitDistanceM = distMeters.coerceIn(3.0f, 13.5f),
@@ -1079,6 +1379,7 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 selectedCameraMode = ArenaCameraMode.ORBIT_360,
+                autoTvDirectorEnabled = false,
                 orbitAutoRotate = !it.orbitAutoRotate
             )
         }
@@ -1159,6 +1460,50 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun buyStableUpgrade(upgradeId: String) {
+        val def = CareerCatalog.stableUpgrades.find { it.id == upgradeId } ?: return
+        var purchased = false
+        _uiState.update { state ->
+            val p = state.careerProfile
+            val curLvl = (p.stableUpgradeLevels[upgradeId] ?: 0).coerceIn(0, def.maxLevel)
+            if (curLvl >= def.maxLevel) return@update state
+            val cost = def.costForNextLevel(curLvl)
+            if (p.pts < cost) return@update state
+            purchased = true
+            val nextLevels = p.stableUpgradeLevels.toMutableMap().apply { put(upgradeId, curLvl + 1) }
+            val next = p.copy(pts = p.pts - cost, stableUpgradeLevels = nextLevels)
+            viewModelScope.launch { careerRepo.saveProfile(next) }
+            state.copy(careerProfile = next)
+        }
+        if (purchased) {
+            soundEngine.playRewardCoin()
+        } else {
+            soundEngine.playUiClick()
+        }
+    }
+
+    fun claimWeeklyCupGoal(goalId: String) {
+        var claimedNow = false
+        _uiState.update { state ->
+            val p = state.careerProfile
+            val cup = p.weeklyCup
+            val goal = cup.goals.find { it.id == goalId } ?: return@update state
+            if (goal.claimed || goal.progress < goal.target) return@update state
+            claimedNow = true
+            val updatedGoals = cup.goals.map { if (it.id == goalId) it.copy(claimed = true) else it }
+            val next = p.copy(
+                xp = p.xp + goal.xpReward,
+                pts = p.pts + goal.ptsReward,
+                weeklyCup = cup.copy(goals = updatedGoals)
+            )
+            viewModelScope.launch { careerRepo.saveProfile(next) }
+            state.copy(careerProfile = next)
+        }
+        if (claimedNow) {
+            soundEngine.playRewardCoin()
+        }
+    }
+
     fun updateSettings(transform: (GameSettings) -> GameSettings) {
         viewModelScope.launch { settingsRepo.updateSettings(transform) }
     }
@@ -1212,7 +1557,9 @@ class DerbiViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         simJob?.cancel()
+        replayScrubJob?.cancel()
         gateAudioJob?.cancel()
+        midRaceAudioJob?.cancel()
         stretchAudioJob?.cancel()
         wireAudioJob?.cancel()
         verdictAudioJob?.cancel()

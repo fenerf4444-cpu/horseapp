@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,16 +16,24 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.simulation.HorseMood
 import com.example.simulation.JockeyControlMode
 import com.example.simulation.PaceGestureBand
 import com.example.simulation.SimConfig
@@ -90,7 +104,9 @@ internal fun TopActionCircleIcon(
 internal fun CameraPerspectiveBar(
     selectedMode: ArenaCameraMode,
     onSelectCamera: (ArenaCameraMode) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    autoTvDirectorEnabled: Boolean = false,
+    onToggleAutoTvDirector: () -> Unit = {}
 ) {
     val options = remember {
         listOf(
@@ -108,11 +124,11 @@ internal fun CameraPerspectiveBar(
             .background(Color(0x9E070E20))
             .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
             .padding(horizontal = 4.dp, vertical = 3.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         options.forEach { (label, mode, tag) ->
-            val selected = selectedMode == mode
+            val selected = !autoTvDirectorEnabled && selectedMode == mode
             val accent = when (mode) {
                 ArenaCameraMode.JOCKEY_FPV -> ClaySunnyGold
                 ArenaCameraMode.CHASE_WIDE -> ClayMint
@@ -124,29 +140,74 @@ internal fun CameraPerspectiveBar(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(30.dp)
+                    .minimumInteractiveComponentSize()
                     .testTag(tag)
+                    .clickable { onSelectCamera(mode) },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (selected) Brush.verticalGradient(
+                                listOf(accent.copy(alpha = 0.34f), accent.copy(alpha = 0.16f))
+                            ) else Brush.verticalGradient(
+                                listOf(Color(0x661E293B), Color(0x660F172A))
+                            )
+                        )
+                        .border(
+                            width = if (selected) 1.2.dp else 0.7.dp,
+                            color = if (selected) accent else Color.White.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                        color = if (selected) Color.White else Color(0xFFCBD5E1),
+                        fontWeight = if (selected) FontWeight.Black else FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        val autoAccent = ClaySunnyGold
+        Box(
+            modifier = Modifier
+                .weight(1.18f)
+                .minimumInteractiveComponentSize()
+                .testTag("auto_tv_director_toggle")
+                .clickable(onClick = onToggleAutoTvDirector),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(30.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(
-                        if (selected) Brush.verticalGradient(
-                            listOf(accent.copy(alpha = 0.34f), accent.copy(alpha = 0.16f))
+                        if (autoTvDirectorEnabled) Brush.verticalGradient(
+                            listOf(autoAccent.copy(alpha = 0.42f), ClaySunnyOrange.copy(alpha = 0.24f))
                         ) else Brush.verticalGradient(
                             listOf(Color(0x661E293B), Color(0x660F172A))
                         )
                     )
                     .border(
-                        width = if (selected) 1.2.dp else 0.7.dp,
-                        color = if (selected) accent else Color.White.copy(alpha = 0.14f),
+                        width = if (autoTvDirectorEnabled) 1.3.dp else 0.7.dp,
+                        color = if (autoTvDirectorEnabled) autoAccent else Color.White.copy(alpha = 0.20f),
                         shape = RoundedCornerShape(10.dp)
-                    )
-                    .clickable { onSelectCamera(mode) },
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                    color = if (selected) Color.White else Color(0xFFCBD5E1),
-                    fontWeight = if (selected) FontWeight.Black else FontWeight.SemiBold,
+                    text = if (autoTvDirectorEnabled) "Oto TV ●" else "Oto TV",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
+                    color = if (autoTvDirectorEnabled) autoAccent else Color(0xFFE2E8F0),
+                    fontWeight = if (autoTvDirectorEnabled) FontWeight.Black else FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -858,7 +919,7 @@ internal fun FloatingThumbRingOverlay(
             style = Stroke(width = 1.dp.toPx())
         )
         // Directional steer & pace vector line + dot
-        val dotOffsetX = (-steer.coerceIn(-1f, 1f)) * (baseR * 0.58f)
+        val dotOffsetX = steer.coerceIn(-1f, 1f) * (baseR * 0.58f)
         val dotOffsetY = when (paceBand) {
             PaceGestureBand.URGE -> -baseR * 0.48f
             PaceGestureBand.REINS -> baseR * 0.48f
@@ -1007,3 +1068,298 @@ internal fun TuneTelemetryPanel(
         }
     }
 }
+
+@Composable
+internal fun WindAndMoodStrip(
+    snap: SimulationSnapshot,
+    modifier: Modifier = Modifier
+) {
+    val mood = snap.playerHorse.mood
+    val moodColor = when (mood) {
+        HorseMood.COSKULU -> ClaySunnyGold
+        HorseMood.DENGELI -> EmeraldOk
+        HorseMood.SAKIN -> NeonCyan
+        HorseMood.HIRSLI -> ClaySunnyOrange
+        HorseMood.HUYSUZ -> CrimsonDanger
+    }
+    val windKmh = snap.windKmh.roundToInt()
+    val headwind = snap.playerHeadwindMps
+    val windArrow = when {
+        headwind > 1.2f -> "↓"
+        headwind < -1.2f -> "↑"
+        snap.playerCrosswindMps > 0.8f -> "→"
+        snap.playerCrosswindMps < -0.8f -> "←"
+        else -> "↗"
+    }
+    val windColor = when {
+        headwind > 1.5f -> AmberWarn
+        headwind < -1.5f -> EmeraldOk
+        else -> Color(0xFFCBD5E1)
+    }
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .testTag("horse_mood_chip")
+                .clip(RoundedCornerShape(50))
+                .background(Color(0xB8070E20))
+                .border(1.dp, moodColor.copy(alpha = 0.55f), RoundedCornerShape(50))
+                .padding(horizontal = 8.dp, vertical = 2.dp)
+        ) {
+            Text(
+                text = "Ruh Hali: ${mood.labelTr}",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold),
+                color = moodColor,
+                maxLines = 1
+            )
+        }
+        if (windKmh >= 1) {
+            val windLabel = when {
+                headwind > 1.5f -> "$windArrow $windKmh km/sa Karşı"
+                headwind < -1.5f -> "$windArrow $windKmh km/sa Arka"
+                else -> "$windArrow $windKmh km/sa"
+            }
+            Box(
+                modifier = Modifier
+                    .testTag("race_wind_chip")
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xB8070E20))
+                    .border(1.dp, windColor.copy(alpha = 0.48f), RoundedCornerShape(50))
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = windLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = windColor,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun LiveAiCallerPill(
+    subtitleText: String,
+    modifier: Modifier = Modifier
+) {
+    val pulse by rememberInfiniteTransition(label = "ai_caller_eq").animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(420),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "eq_bar"
+    )
+    Row(
+        modifier = modifier
+            .testTag("live_ai_caller_pill")
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xDC08132B))
+            .border(1.2.dp, ClaySunnyGold.copy(alpha = 0.72f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.Bottom,
+            modifier = Modifier.height(14.dp)
+        ) {
+            val h1 = (5 + 9 * pulse).dp
+            val h2 = (14 - 8 * pulse).dp
+            val h3 = (7 + 6 * pulse).dp
+            Box(Modifier.width(3.dp).height(h1).clip(CircleShape).background(ClaySunnyGold))
+            Box(Modifier.width(3.dp).height(h2).clip(CircleShape).background(NeonCyan))
+            Box(Modifier.width(3.dp).height(h3).clip(CircleShape).background(ClaySunnyGold))
+        }
+        Column(modifier = Modifier.weight(1f, fill = false)) {
+            Text(
+                text = "CANLI SPİKER",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.7.sp
+                ),
+                color = ClaySunnyGold
+            )
+            Text(
+                text = subtitleText,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                color = Color.White,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ReplayScrubberBar(
+    timelineIndex: Int,
+    totalFrames: Int,
+    elapsedSeconds: Float,
+    isPaused: Boolean,
+    playbackSpeed: Float,
+    onTogglePause: () -> Unit,
+    onSetSpeed: (Float) -> Unit,
+    onSeekFraction: (Float) -> Unit,
+    onJumpPhotoFinish: () -> Unit,
+    onExitToResults: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val maxIdx = (totalFrames - 1).coerceAtLeast(1)
+    val fraction = (timelineIndex.toFloat() / maxIdx).coerceIn(0f, 1f)
+    val speeds = remember { listOf(0.25f to "0.25×", 0.5f to "0.5×", 1f to "1×", 2f to "2×") }
+
+    Column(
+        modifier = modifier
+            .testTag("replay_scrubber_bar")
+            .clip(RoundedCornerShape(22.dp))
+            .background(Color(0xE8070E20))
+            .border(1.3.dp, ClaySunnyGold.copy(alpha = 0.58f), RoundedCornerShape(22.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            IconButton(
+                onClick = onTogglePause,
+                modifier = Modifier
+                    .testTag("replay_play_pause_button")
+                    .clip(CircleShape)
+                    .background(ClaySunnyGold.copy(alpha = 0.22f))
+                    .border(1.dp, ClaySunnyGold.copy(alpha = 0.65f), CircleShape)
+            ) {
+                Icon(
+                    imageVector = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                    contentDescription = if (isPaused) "Oynat" else "Duraklat",
+                    tint = ClaySunnyGold
+                )
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Slider(
+                    value = fraction,
+                    onValueChange = onSeekFraction,
+                    valueRange = 0f..1f,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("replay_timeline_slider"),
+                    colors = SliderDefaults.colors(
+                        thumbColor = ClaySunnyGold,
+                        activeTrackColor = ClaySunnyGold,
+                        inactiveTrackColor = Color(0x55334155)
+                    )
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "TEKRAR • ${String.format(Locale.US, "%.2f", elapsedSeconds)} sn",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 9.5.sp,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = ClaySunnyGold,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "${(fraction * 100f).roundToInt()}%",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 9.5.sp,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = Color(0xFFCBD5E1)
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            speeds.forEach { (spd, label) ->
+                val active = kotlin.math.abs(playbackSpeed - spd) < 0.05f
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("replay_speed_${label.replace("×", "x")}")
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (active) NeonCyan.copy(alpha = 0.28f) else Color(0x661E293B))
+                        .border(1.dp, if (active) NeonCyan else Color.White.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+                        .clickable { onSetSpeed(spd) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = if (active) Color.White else Color(0xFFCBD5E1),
+                        fontWeight = if (active) FontWeight.Black else FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("replay_jump_photo_button")
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(ClaySunnyGold.copy(alpha = 0.24f))
+                    .border(1.dp, ClaySunnyGold.copy(alpha = 0.72f), RoundedCornerShape(12.dp))
+                    .clickable(onClick = onJumpPhotoFinish)
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Son 30m",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    color = ClaySunnyGold,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("replay_results_exit_button")
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0x88334155))
+                    .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(12.dp))
+                    .clickable(onClick = onExitToResults)
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Sonuçlar",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    color = Color.White,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+

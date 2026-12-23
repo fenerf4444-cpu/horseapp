@@ -5,8 +5,13 @@ import com.example.data.local.CareerSaveEntity
 import com.example.domain.Race
 import com.example.domain.Runner
 import com.example.domain.SurfaceType
+import com.example.simulation.StablePerks
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -72,6 +77,107 @@ data class RaceSummaryRecord(
     val wasManual: Boolean
 )
 
+data class StableUpgradeDef(
+    val id: String,
+    val titleTr: String,
+    val perkLabelTr: String,
+    val maxLevel: Int,
+    val baseCostPts: Int,
+    val stepCostPts: Int,
+    val perkPerLevel: Float
+) {
+    fun costForNextLevel(currentLevel: Int): Int = baseCostPts + currentLevel * stepCostPts
+}
+
+data class WeeklyCupGoal(
+    val id: String,
+    val titleTr: String,
+    val progress: Int,
+    val target: Int,
+    val ptsReward: Int,
+    val xpReward: Int,
+    val claimed: Boolean = false
+)
+
+data class WeeklyCupHistoryRecord(
+    val weekKey: String,
+    val cupTitleTr: String,
+    val cupPoints: Int,
+    val wins: Int,
+    val bestTempo: Int,
+    val bestTimeSeconds: Float?
+)
+
+data class WeeklyCupSpec(
+    val weekKey: String,
+    val titleTr: String,
+    val targetSurface: SurfaceType,
+    val targetDistanceMin: Int
+)
+
+data class WeeklyCupState(
+    val weekKey: String,
+    val cupTitleTr: String,
+    val targetSurfaceName: String,
+    val targetDistanceMin: Int,
+    val racesCompleted: Int = 0,
+    val cupWins: Int = 0,
+    val bestFinishPos: Int = 0,
+    val bestTempoScore: Int = 0,
+    val bestTimeSeconds: Float? = null,
+    val cupPoints: Int = 0,
+    val goals: List<WeeklyCupGoal> = defaultWeeklyCupGoals(SurfaceType.CIM),
+    val pastWeeks: List<WeeklyCupHistoryRecord> = emptyList()
+)
+
+fun currentIsoWeekKey(nowMs: Long = System.currentTimeMillis()): String {
+    val cal = Calendar.getInstance(TimeZone.getTimeZone("Europe/Istanbul")).apply {
+        firstDayOfWeek = Calendar.MONDAY
+        minimalDaysInFirstWeek = 4
+        timeInMillis = nowMs
+    }
+    val week = cal.get(Calendar.WEEK_OF_YEAR)
+    var year = cal.get(Calendar.YEAR)
+    val month = cal.get(Calendar.MONTH)
+    if (month == Calendar.JANUARY && week >= 52) year--
+    if (month == Calendar.DECEMBER && week == 1) year++
+    return String.format(Locale.US, "%04d-W%02d", year, week)
+}
+
+fun weeklyCupSpecFor(weekKey: String): WeeklyCupSpec {
+    val hash = abs(weekKey.hashCode())
+    val surfaces = listOf(SurfaceType.CIM, SurfaceType.KUM, SurfaceType.SENTETIK)
+    val surface = surfaces[hash % surfaces.size]
+    val minDist = listOf(1200, 1400, 1600, 1900)[(hash / 3) % 4]
+    val cupNames = listOf(
+        "Boğaz Kupası",
+        "Anadolu Derbi Kupası",
+        "Altın Nal Haftası",
+        "Marmara Klasik Kupası",
+        "Yıldızlar Koşusu Kupası"
+    )
+    val title = "${cupNames[(hash / 7) % cupNames.size]} • $weekKey"
+    return WeeklyCupSpec(weekKey, title, surface, minDist)
+}
+
+fun defaultWeeklyCupGoals(surface: SurfaceType): List<WeeklyCupGoal> = listOf(
+    WeeklyCupGoal("wc_finish_3", "${surface.labelTr} pistte 3 koşu tamamla", 0, 3, ptsReward = 140, xpReward = 110),
+    WeeklyCupGoal("wc_top3_win", "Haftalık kupada 1 birincilik al", 0, 1, ptsReward = 200, xpReward = 160),
+    WeeklyCupGoal("wc_tempo_82", "Kupa koşusunda %82+ tempo yakala", 0, 1, ptsReward = 150, xpReward = 120)
+)
+
+fun createWeeklyCupFor(weekKey: String = currentIsoWeekKey(), pastWeeks: List<WeeklyCupHistoryRecord> = emptyList()): WeeklyCupState {
+    val spec = weeklyCupSpecFor(weekKey)
+    return WeeklyCupState(
+        weekKey = spec.weekKey,
+        cupTitleTr = spec.titleTr,
+        targetSurfaceName = spec.targetSurface.name,
+        targetDistanceMin = spec.targetDistanceMin,
+        goals = defaultWeeklyCupGoals(spec.targetSurface),
+        pastWeeks = pastWeeks.take(8)
+    )
+}
+
 data class CareerProfile(
     val xp: Int = 0,
     val pts: Int = 150,
@@ -89,7 +195,9 @@ data class CareerProfile(
     val extraRerolls: Int = 0,
     val completedStoryIds: Set<Int> = emptySet(),
     val dailyQuests: List<DailyQuestState> = defaultDailyQuests(),
-    val lastRaceSummary: RaceSummaryRecord? = null
+    val lastRaceSummary: RaceSummaryRecord? = null,
+    val stableUpgradeLevels: Map<String, Int> = emptyMap(),
+    val weeklyCup: WeeklyCupState = createWeeklyCupFor()
 ) {
     val license: LicenseLevel
         get() = LicenseLevel.entries.lastOrNull {
@@ -98,6 +206,13 @@ data class CareerProfile(
 
     val nextLicense: LicenseLevel?
         get() = LicenseLevel.entries.firstOrNull { it.level == license.level + 1 }
+
+    fun toStablePerks(): StablePerks = StablePerks(
+        gripBonus = (stableUpgradeLevels["nal_tutusu"] ?: 0).coerceIn(0, 3) * 0.008f,
+        staminaBonus = (stableUpgradeLevels["kondisyon_idman"] ?: 0).coerceIn(0, 3) * 0.02f,
+        balanceBonus = (stableUpgradeLevels["eyer_denge"] ?: 0).coerceIn(0, 3) * 0.04f,
+        startBonus = (stableUpgradeLevels["cikis_egitimi"] ?: 0).coerceIn(0, 3) * 0.012f
+    )
 }
 
 fun defaultDailyQuests(): List<DailyQuestState> = listOf(
@@ -185,6 +300,13 @@ object CareerCatalog {
         CareerCosmetic("gold_crest", "Altın Arma Eyeri", "Eyer & Kask Aksanı", 220, 0xFFFFD700),
         CareerCosmetic("cyan_aero", "Turkuaz Aero Kask", "Kask & Gözlük", 340, 0xFF38BDF8),
         CareerCosmetic("royal_crimson", "Derbi Bordo Şerit", "Eyer Örtü Çerçevesi", 480, 0xFFDC2626)
+    )
+
+    val stableUpgrades = listOf(
+        StableUpgradeDef("nal_tutusu", "Çelik Yarış Nalı", "Viraj & zemin tutuşu (+%0.8/sv)", maxLevel = 3, baseCostPts = 140, stepCostPts = 110, perkPerLevel = 0.008f),
+        StableUpgradeDef("kondisyon_idman", "Kondisyon İdmanı", "Dayanıklılık rezervi D' (+%2.0/sv)", maxLevel = 3, baseCostPts = 160, stepCostPts = 120, perkPerLevel = 0.02f),
+        StableUpgradeDef("eyer_denge", "Aerodinamik Eyer", "Yanal denge kararlılığı (+%4.0/sv)", maxLevel = 3, baseCostPts = 150, stepCostPts = 115, perkPerLevel = 0.04f),
+        StableUpgradeDef("cikis_egitimi", "Start Çıkış Refleksi", "Start kapısı tepki ivmesi (+%1.2/sv)", maxLevel = 3, baseCostPts = 130, stepCostPts = 100, perkPerLevel = 0.012f)
     )
 }
 
@@ -281,7 +403,9 @@ object CareerEngine {
         perfectWhipCount: Int,
         perfectStart: Boolean,
         usedRandomMount: Boolean,
-        wasManualMode: Boolean
+        wasManualMode: Boolean,
+        playerFinishTimeSeconds: Float? = null,
+        nowWeekKey: String = currentIsoWeekKey()
     ): Pair<CareerProfile, RewardBreakdown> {
         val placementXp = when (finishPosition) {
             1 -> 100
@@ -358,6 +482,40 @@ object CareerEngine {
             q.copy(progress = nextProg)
         }
 
+        val rolledCup = rollWeeklyCupIfNeeded(profile.weeklyCup, nowWeekKey)
+        val matchesCupSurface = race.surface.name == rolledCup.targetSurfaceName || rolledCup.targetSurfaceName == SurfaceType.UNKNOWN.name
+        val cupPtsEarned = if (matchesCupSurface) {
+            val posPts = when (finishPosition) { 1 -> 100; 2 -> 65; 3 -> 45; 4 -> 25; else -> 10 }
+            posPts + (tempoScore / 4) + (if (perfectStart) 15 else 0) + (perfectWhipCount * 10)
+        } else {
+            (tempoScore / 6) + (if (won) 20 else 5)
+        }
+        val nextBestPos = if (rolledCup.bestFinishPos == 0) finishPosition else minOf(rolledCup.bestFinishPos, finishPosition)
+        val nextBestTime = when {
+            playerFinishTimeSeconds == null || playerFinishTimeSeconds <= 0f -> rolledCup.bestTimeSeconds
+            !matchesCupSurface -> rolledCup.bestTimeSeconds
+            rolledCup.bestTimeSeconds == null -> playerFinishTimeSeconds
+            else -> minOf(rolledCup.bestTimeSeconds, playerFinishTimeSeconds)
+        }
+        val nextCupGoals = rolledCup.goals.map { g ->
+            val pNext = when (g.id) {
+                "wc_finish_3" -> if (matchesCupSurface) (g.progress + 1).coerceAtMost(g.target) else g.progress
+                "wc_top3_win" -> if (won) 1 else g.progress
+                "wc_tempo_82" -> if (tempoScore >= 82) 1 else g.progress
+                else -> g.progress
+            }
+            g.copy(progress = pNext)
+        }
+        val nextWeeklyCup = rolledCup.copy(
+            racesCompleted = rolledCup.racesCompleted + if (matchesCupSurface) 1 else 0,
+            cupWins = rolledCup.cupWins + if (won && matchesCupSurface) 1 else 0,
+            bestFinishPos = nextBestPos,
+            bestTempoScore = max(rolledCup.bestTempoScore, tempoScore),
+            bestTimeSeconds = nextBestTime,
+            cupPoints = rolledCup.cupPoints + cupPtsEarned,
+            goals = nextCupGoals
+        )
+
         val oldLicense = profile.license
         val nextProfile = profile.copy(
             xp = profile.xp + totalXp,
@@ -371,6 +529,7 @@ object CareerEngine {
             wonHippodromes = newWonHips,
             surfacesRacedToday = newSurfaces,
             dailyQuests = updatedQuests,
+            weeklyCup = nextWeeklyCup,
             lastRaceSummary = RaceSummaryRecord(
                 raceName = "${race.raceNo}. Koşu (${race.distanceMeters}m)",
                 horseName = selectedRunner.name,
@@ -397,6 +556,25 @@ object CareerEngine {
             newlyUnlockedBadges = newBadges,
             leveledUpTo = leveledUp
         )
+    }
+
+    fun rollWeeklyCupIfNeeded(current: WeeklyCupState, nowWeekKey: String = currentIsoWeekKey()): WeeklyCupState {
+        if (current.weekKey == nowWeekKey) return current
+        val archived = if (current.racesCompleted > 0 || current.cupPoints > 0) {
+            listOf(
+                WeeklyCupHistoryRecord(
+                    weekKey = current.weekKey,
+                    cupTitleTr = current.cupTitleTr,
+                    cupPoints = current.cupPoints,
+                    wins = current.cupWins,
+                    bestTempo = current.bestTempoScore,
+                    bestTimeSeconds = current.bestTimeSeconds
+                )
+            ) + current.pastWeeks
+        } else {
+            current.pastWeeks
+        }
+        return createWeeklyCupFor(nowWeekKey, archived.take(8))
     }
 }
 
@@ -447,6 +625,46 @@ class CareerRepository(private val dao: CareerSaveDao) {
             )
         }
         obj.put("quests", qArr)
+
+        val upgradesObj = JSONObject()
+        p.stableUpgradeLevels.forEach { (k, v) -> upgradesObj.put(k, v) }
+        obj.put("stableUpgrades", upgradesObj)
+
+        val wc = p.weeklyCup
+        val wcObj = JSONObject().apply {
+            put("weekKey", wc.weekKey)
+            put("cupTitleTr", wc.cupTitleTr)
+            put("surface", wc.targetSurfaceName)
+            put("minDist", wc.targetDistanceMin)
+            put("racesCompleted", wc.racesCompleted)
+            put("cupWins", wc.cupWins)
+            put("bestFinishPos", wc.bestFinishPos)
+            put("bestTempoScore", wc.bestTempoScore)
+            if (wc.bestTimeSeconds != null) put("bestTimeSeconds", wc.bestTimeSeconds.toDouble())
+            put("cupPoints", wc.cupPoints)
+            val gArr = JSONArray()
+            wc.goals.forEach { g ->
+                gArr.put(JSONObject().apply {
+                    put("id", g.id)
+                    put("progress", g.progress)
+                    put("claimed", g.claimed)
+                })
+            }
+            put("goals", gArr)
+            val hArr = JSONArray()
+            wc.pastWeeks.forEach { hr ->
+                hArr.put(JSONObject().apply {
+                    put("weekKey", hr.weekKey)
+                    put("cupTitleTr", hr.cupTitleTr)
+                    put("cupPoints", hr.cupPoints)
+                    put("wins", hr.wins)
+                    put("bestTempo", hr.bestTempo)
+                    if (hr.bestTimeSeconds != null) put("bestTimeSeconds", hr.bestTimeSeconds.toDouble())
+                })
+            }
+            put("pastWeeks", hArr)
+        }
+        obj.put("weeklyCup", wcObj)
 
         p.lastRaceSummary?.let { s ->
             obj.put("lastRace", JSONObject().apply {
@@ -500,6 +718,63 @@ class CareerRepository(private val dao: CareerSaveDao) {
             )
         }
 
+        val upgradesMap = mutableMapOf<String, Int>()
+        obj.optJSONObject("stableUpgrades")?.let { uObj ->
+            val keys = uObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                upgradesMap[k] = uObj.optInt(k, 0).coerceIn(0, 3)
+            }
+        }
+
+        val rawCup = obj.optJSONObject("weeklyCup")?.let { wcObj ->
+            val surfName = wcObj.optString("surface", SurfaceType.CIM.name)
+            val surf = runCatching { SurfaceType.valueOf(surfName) }.getOrDefault(SurfaceType.CIM)
+            val goalOverrides = mutableMapOf<String, Pair<Int, Boolean>>()
+            wcObj.optJSONArray("goals")?.let { ga ->
+                for (i in 0 until ga.length()) {
+                    val g = ga.optJSONObject(i) ?: continue
+                    goalOverrides[g.optString("id")] = g.optInt("progress") to g.optBoolean("claimed")
+                }
+            }
+            val goals = defaultWeeklyCupGoals(surf).map { base ->
+                val ov = goalOverrides[base.id]
+                if (ov != null) base.copy(progress = ov.first, claimed = ov.second) else base
+            }
+            val history = mutableListOf<WeeklyCupHistoryRecord>()
+            wcObj.optJSONArray("pastWeeks")?.let { ha ->
+                for (i in 0 until ha.length()) {
+                    val h = ha.optJSONObject(i) ?: continue
+                    val bt = if (h.has("bestTimeSeconds")) h.optDouble("bestTimeSeconds").toFloat() else null
+                    history.add(
+                        WeeklyCupHistoryRecord(
+                            weekKey = h.optString("weekKey"),
+                            cupTitleTr = h.optString("cupTitleTr"),
+                            cupPoints = h.optInt("cupPoints"),
+                            wins = h.optInt("wins"),
+                            bestTempo = h.optInt("bestTempo"),
+                            bestTimeSeconds = bt
+                        )
+                    )
+                }
+            }
+            WeeklyCupState(
+                weekKey = wcObj.optString("weekKey", currentIsoWeekKey()),
+                cupTitleTr = wcObj.optString("cupTitleTr", weeklyCupSpecFor(currentIsoWeekKey()).titleTr),
+                targetSurfaceName = surf.name,
+                targetDistanceMin = wcObj.optInt("minDist", 1400),
+                racesCompleted = wcObj.optInt("racesCompleted", 0),
+                cupWins = wcObj.optInt("cupWins", 0),
+                bestFinishPos = wcObj.optInt("bestFinishPos", 0),
+                bestTempoScore = wcObj.optInt("bestTempoScore", 0),
+                bestTimeSeconds = if (wcObj.has("bestTimeSeconds")) wcObj.optDouble("bestTimeSeconds").toFloat() else null,
+                cupPoints = wcObj.optInt("cupPoints", 0),
+                goals = goals,
+                pastWeeks = history
+            )
+        } ?: createWeeklyCupFor()
+        val weeklyCup = CareerEngine.rollWeeklyCupIfNeeded(rawCup, currentIsoWeekKey())
+
         CareerProfile(
             xp = obj.optInt("xp", 0),
             pts = obj.optInt("pts", 150),
@@ -517,7 +792,9 @@ class CareerRepository(private val dao: CareerSaveDao) {
             extraRerolls = obj.optInt("extraRerolls", 0),
             completedStoryIds = intSet("stories"),
             dailyQuests = quests,
-            lastRaceSummary = lastRace
+            lastRaceSummary = lastRace,
+            stableUpgradeLevels = upgradesMap,
+            weeklyCup = weeklyCup
         )
     }.getOrNull()
 }

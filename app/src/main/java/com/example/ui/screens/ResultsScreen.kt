@@ -349,6 +349,20 @@ fun ResultsScreen(
                                 onToggleZoom = { photoZoom2x = !photoZoom2x }
                             )
                         }
+                        if (state.replayRecordedFrames.isNotEmpty() || state.lastReplayFrames.isNotEmpty()) {
+                            item {
+                                ClayButton(
+                                    text = "AĞIR ÇEKİM TEKRARDA İNCELE",
+                                    subtitle = "0.25× – 2× hız ve zaman çubuğuyla tüm açılardan izle",
+                                    onClick = onReplayFinalStretch,
+                                    topColor = ClaySunnyGold,
+                                    bottomColor = ClaySunnyOrange,
+                                    contentColor = NightNavy,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    testTag = "photo_tab_slowmo_replay_button"
+                                )
+                            }
+                        }
                     }
 
                     ResultsTab.SIRA -> {

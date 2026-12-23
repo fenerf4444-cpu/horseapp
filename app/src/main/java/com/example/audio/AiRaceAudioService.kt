@@ -70,7 +70,8 @@ class AiRaceAudioService {
         Firebase.ai.generativeModel(
             modelName = modelName,
             generationConfig = generationConfig {
-                maxOutputTokens = 256
+                // maxOutputTokens is shared with internal thinking tokens
+                maxOutputTokens = 1024
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = level
                 }
@@ -78,7 +79,8 @@ class AiRaceAudioService {
         )
 
     private val primaryTextModel by lazy {
-        createTextModel(modelName = "gemini-4-hydrogen", level = ThinkingLevel.MINIMAL)
+        // gemini-4-hydrogen requires ThinkingLevel.LOW (MINIMAL throws HTTP 400)
+        createTextModel(modelName = "gemini-4-hydrogen", level = ThinkingLevel.LOW)
     }
 
     private val fallbackTextModel by lazy {
@@ -198,6 +200,36 @@ class AiRaceAudioService {
         )
         gateAudioCache[cacheKey] = generated
         return generated
+    }
+
+    suspend fun generateMidRaceCallAudio(
+        race: Race,
+        snapshot: SimulationSnapshot
+    ): AiGeneratedAudio {
+        val leader = snapshot.horses.first()
+        val p = snapshot.playerHorse
+        val lJockey = SoundEngine.expandJockeyDisplayName(leader.runner.jockeyName)
+        val windNote = if (snapshot.windSpeedMps >= 3.0f) {
+            "Rüzgar ${snapshot.windSpeedMps.toInt()} m/s esiyor."
+        } else ""
+        val playerNote = if (p.runner.compoundId == leader.runner.compoundId) {
+            "${p.runner.name} önde tempoyu belirliyor"
+        } else {
+            "${p.runner.name} ${p.rank}. sırada ${if (p.isDrafting) "rüzgar tünelinde" else "takipte"}"
+        }
+        val prompt = """
+            Sen canlı TV at yarışı spikerisin. Yarışın orta bölümündeyiz, atlar karşı düzlükte ve taktik savaşı sürüyor!
+            1 kısa, doğal Türkçe cümle (11-16 kelime) yaz. Sadece spikerin okuyacağı metni döndür, tırnak veya emoji ekleme.
+            Koşu: ${race.distanceMeters}m ${race.surface.labelTr} (${snapshot.trackCondition.name})
+            Lider: ${leader.runner.name} (Jokey $lJockey). $playerNote. $windNote
+        """.trimIndent()
+
+        val script = generateScript(prompt, "AI orta bölüm anonsu boş döndü.")
+        return synthesizeTurkishBroadcast(
+            directorCue = "Speak smoothly and dynamically in Turkish like a live horse-race commentator narrating the middle tactical pack",
+            script = script,
+            emptyError = "Gemini TTS orta bölüm sesi döndürmedi."
+        )
     }
 
     suspend fun generateStretchCallAudio(

@@ -519,12 +519,12 @@ export function enhanceVenueSurfaces(materials, size = 512, cond = 'IYI', active
       else mat.normalScale.set(ns, ns);
     }
     mat.color.setHex(tintHex);
-    mat.roughness = isHeavy ? Math.min(baseRough, 0.34) : (isWet ? Math.min(baseRough, 0.44) : baseRough);
-    mat.metalness = isWet ? 0.14 : 0.01;
-    mat.envMapIntensity = isHeavy ? 1.55 : (isWet ? 1.45 : 0.92);
+    mat.roughness = isHeavy ? Math.min(baseRough, 0.28) : (isWet ? Math.min(baseRough, 0.36) : baseRough);
+    mat.metalness = isWet ? 0.16 : 0.02;
+    mat.envMapIntensity = isHeavy ? 1.72 : (isWet ? 1.65 : 0.96);
     if ('clearcoat' in mat) {
-      mat.clearcoat = isHeavy ? 0.45 : (isWet ? 0.58 : 0.0);
-      mat.clearcoatRoughness = isHeavy ? 0.26 : 0.16;
+      mat.clearcoat = isHeavy ? 0.58 : (isWet ? 0.72 : 0.0);
+      mat.clearcoatRoughness = isHeavy ? 0.20 : 0.13;
     }
     mat.needsUpdate = true;
   };

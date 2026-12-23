@@ -37,10 +37,10 @@ class OneHandGestureInterpreterTest {
         interp.evaluateInto(2120L, 1080f, 2f, RaceStyle.ORTA, frame)
         assertEquals(TapEvent.WHIP_TAP, frame.tapEvent)
 
-        // Hold > 160ms on left side -> steer > 0, no tap event on lift
+        // Hold > 160ms on left side -> steer < 0 (inner rail / left), no tap event on lift
         interp.onPointerDown(3L, 120f, 1200f, 3000L)
         interp.evaluateInto(3200L, 1080f, 2f, RaceStyle.ORTA, frame)
-        assertTrue("Expected positive left steer while holding left side, got ${frame.steer}", frame.steer > 0.8f)
+        assertTrue("Expected negative left steer while holding left side, got ${frame.steer}", frame.steer < -0.8f)
         interp.onPointerUp(3L, 3300L, inFinalStretch = true)
         interp.evaluateInto(3300L, 1080f, 2f, RaceStyle.ORTA, frame)
         assertNull("Hold must not emit tap event", frame.tapEvent)
@@ -53,19 +53,19 @@ class OneHandGestureInterpreterTest {
         assertEquals(0f, OneHandGestureInterpreter.computeSideHoldIntensity(540f, 1080f), 0.001f)
         assertEquals(0f, OneHandGestureInterpreter.computeSideHoldIntensity(540f - 1080f * 0.06f, 1080f), 0.001f)
 
-        // Full intensity at 38% offset from center (screen left = +1, screen right = -1)
-        assertEquals(1f, OneHandGestureInterpreter.computeSideHoldIntensity(540f - 1080f * 0.38f, 1080f), 0.01f)
-        assertEquals(-1f, OneHandGestureInterpreter.computeSideHoldIntensity(540f + 1080f * 0.38f, 1080f), 0.01f)
+        // Full intensity at 38% offset from center (screen left = -1, screen right = +1)
+        assertEquals(-1f, OneHandGestureInterpreter.computeSideHoldIntensity(540f - 1080f * 0.38f, 1080f), 0.01f)
+        assertEquals(1f, OneHandGestureInterpreter.computeSideHoldIntensity(540f + 1080f * 0.38f, 1080f), 0.01f)
 
         // Horizontal drag adds fine analog steer (dragX / 90dp)
         val interp = OneHandGestureInterpreter()
         val frame = ControlFrame()
         val density = 2f
         interp.onPointerDown(1L, 540f, 1200f, 0L)
-        // Drag right 45dp (= 90px) -> negative steer (-0.5)
+        // Drag right 45dp (= 90px) -> positive right steer (+0.5)
         interp.onPointerMove(1L, 540f + 90f, 1200f, density)
         interp.evaluateInto(50L, 1080f, density, RaceStyle.ORTA, frame)
-        assertEquals(-0.5f, frame.steer, 0.02f)
+        assertEquals(0.5f, frame.steer, 0.02f)
     }
 
     @Test
@@ -170,11 +170,11 @@ class OneHandGestureInterpreterTest {
         assertFalse("BEKLEME horse must stay calm at default untouched neutral pace", neutralSnap.playerHorse.isStyleRestless)
 
         val baseN = neutralSnap.playerHorse.lateralN
-        sim.setSteerInput(1.0f) // Full left steer
+        sim.setSteerInput(1.0f) // Full right (outer rail) steer
         repeat(45) { sim.step() } // ~0.375s spring settle
         val steeredSnap = sim.step().first
-        assertTrue("Horse should glide left smoothly (${steeredSnap.playerHorse.lateralN} > $baseN)", steeredSnap.playerHorse.lateralN > baseN + 0.15f)
-        assertTrue("Head should turn into steering direction", steeredSnap.playerHorse.headYawRad > 0.05f)
+        assertTrue("Horse should glide right smoothly (${steeredSnap.playerHorse.lateralN} > $baseN)", steeredSnap.playerHorse.lateralN > baseN + 0.15f)
+        assertTrue("Head should turn right into steering direction", steeredSnap.playerHorse.headYawRad > 0.05f)
 
         // Release steer -> vLat damps back toward 0 within ~0.25s
         sim.setSteerInput(0f)

@@ -28,21 +28,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.example.R
 import com.example.domain.Race
-import com.example.player.CareerEngine
-import com.example.ui.components.FintechBorderColor
+import com.example.domain.SurfaceType
+import com.example.ui.components.ClayButton
+import com.example.ui.components.ClayCard
 import com.example.ui.components.FintechMetricItem
 import com.example.ui.components.FintechSymmetricRow
-import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassIconTile
 import com.example.ui.components.GlassPill
-import com.example.ui.components.GlassPrimaryButton
 import com.example.ui.components.ProvenanceBanner
 import com.example.ui.theme.ArenaGold
+import com.example.ui.theme.ClayCobalt
+import com.example.ui.theme.ClayLavender
+import com.example.ui.theme.ClaySunnyGold
+import com.example.ui.theme.ClaySurfaceBottom
+import com.example.ui.theme.ClaySurfaceTop
 import com.example.ui.theme.CrimsonDanger
 import com.example.ui.theme.EmeraldOk
 import com.example.ui.theme.NeonCyan
@@ -103,10 +107,10 @@ fun RaceListScreen(
                 }
             } else if (state.racesErrorTr != null) {
                 Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
-                    GlassCard(borderAccent = CrimsonDanger.copy(alpha = 0.6f)) {
+                    ClayCard(rimColor = CrimsonDanger.copy(alpha = 0.65f)) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text(state.racesErrorTr, style = MaterialTheme.typography.bodyMedium)
-                            GlassPrimaryButton(text = "TEKRAR DENE", onClick = onRetry, modifier = Modifier.fillMaxWidth())
+                            Text(state.racesErrorTr, style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                            ClayButton(text = "TEKRAR DENE", onClick = onRetry, modifier = Modifier.fillMaxWidth())
                         }
                     }
                 }
@@ -122,13 +126,22 @@ fun RaceListScreen(
                         val activeCount = race.activeRunners.size
                         val scratchedCount = race.runners.size - activeCount
                         val topFav = race.activeRunners.minByOrNull { it.scoring?.favoriteRank ?: Int.MAX_VALUE }
+                        val surfaceRim = when (race.surface) {
+                            SurfaceType.CIM -> EmeraldOk.copy(alpha = 0.45f)
+                            SurfaceType.KUM -> ClaySunnyGold.copy(alpha = 0.45f)
+                            SurfaceType.SENTETIK -> ClayLavender.copy(alpha = 0.48f)
+                            SurfaceType.UNKNOWN -> ClayCobalt.copy(alpha = 0.42f)
+                        }
 
-                        GlassCard(
+                        ClayCard(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("race_card_${race.raceNo}"),
-                            shape = RoundedCornerShape(16.dp),
-                            borderAccent = FintechBorderColor,
+                            shape = RoundedCornerShape(24.dp),
+                            topColor = ClaySurfaceTop.copy(alpha = 0.92f),
+                            bottomColor = ClaySurfaceBottom.copy(alpha = 0.95f),
+                            rimColor = surfaceRim,
+                            shadowElevation = 11.dp,
                             onClick = { onSelectRace(race) }
                         ) {
                             Column(
@@ -156,7 +169,8 @@ fun RaceListScreen(
                                             Text(
                                                 text = "${race.raceNo}. KOŞU • ${race.timeText}",
                                                 style = MaterialTheme.typography.titleLarge,
-                                                color = ArenaGold
+                                                fontWeight = FontWeight.Black,
+                                                color = ClaySunnyGold
                                             )
                                             Text(
                                                 text = "${race.groupText} • ${race.breed.labelTr}",

@@ -60,6 +60,60 @@ enum class HorseAnimState(val jsKey: String) {
     COOLDOWN("cooldown")
 }
 
+enum class HorseMood(
+    val labelTr: String,
+    val startBoost: Float,
+    val earlyStaminaMult: Float,
+    val lateSpiritMult: Float
+) {
+    COSKULU("Coşkulu", 1.035f, 1.02f, 1.024f),
+    DENGELI("Dengeli", 1.000f, 0.96f, 1.008f),
+    SAKIN("Sakin", 0.985f, 0.91f, 1.016f),
+    HIRSLI("Hırslı", 1.022f, 1.08f, 1.005f),
+    HUYSUZ("Huysuz", 0.955f, 1.10f, 0.988f)
+}
+
+/**
+ * Mild, fair PTS-earned stable gear perks for the player horse.
+ * Capped strictly so riding skill and horse quality remain decisive.
+ */
+data class StablePerks(
+    val gripBonus: Float = 0f,     // e.g. 0.008..0.024
+    val staminaBonus: Float = 0f,  // e.g. 0.02..0.06
+    val balanceBonus: Float = 0f,  // e.g. 0.04..0.12 (reduces balance dip)
+    val startBonus: Float = 0f     // e.g. 0.012..0.036
+)
+
+data class ReplayHorsePose(
+    val compoundId: String,
+    val rank: Int,
+    val distanceMeters: Float,
+    val trackS: Float,
+    val lateralN: Float,
+    val worldX: Float,
+    val worldZ: Float,
+    val yawRad: Float,
+    val leanRad: Float,
+    val headYawRad: Float,
+    val speedMps: Float,
+    val stamina: Float,
+    val stridePhase: Float,
+    val strideFreqHz: Float,
+    val animState: HorseAnimState,
+    val whipTimer: Float,
+    val draftBonus: Float,
+    val isBoxedIn: Boolean,
+    val finishTimeSeconds: Float?
+)
+
+data class ReplayFrame(
+    val tick: Int,
+    val elapsedSeconds: Float,
+    val isFinal30mPhotoZone: Boolean,
+    val isSlowMoPhotoFinish: Boolean,
+    val poses: List<ReplayHorsePose>
+)
+
 data class HorseMorphology(
     val bodyLengthScale: Float = 1.0f,
     val withersHeightScale: Float = 1.0f,
@@ -352,7 +406,9 @@ data class HorseSimState(
     val whipSide: String = "right",
     val duelIntensity: Float = 0f,
     val morphology: HorseMorphology = HorseMorphology(),
-    val steerInput: Float = 0f
+    val steerInput: Float = 0f,
+    val mood: HorseMood = HorseMood.DENGELI,
+    val kickbackLevel: Float = 0f
 ) {
     val speedKmh: Float get() = speedMps * 3.6f
     val staminaFraction: Float get() = (anaerobicD / anaerobicDMax.coerceAtLeast(1f)).coerceIn(0f, 1f)
@@ -426,10 +482,16 @@ data class SimulationSnapshot(
     val consecutivePerfectWhips: Int = 0,
     val lastWhipQuality: Float = 0f,
     val whipSpamTriggerTick: Int = -1,
-    val activeSteerInput: Float = 0f
+    val activeSteerInput: Float = 0f,
+    val windSpeedMps: Float = 0f,
+    val windDirectionDeg: Float = 0f,
+    val playerHeadwindMps: Float = 0f,
+    val playerCrosswindMps: Float = 0f,
+    val weatherChangeAlertTr: String? = null
 ) {
     val isWhipSpooked: Boolean get() = whipSpookTimer > 0f
     val isSuperSpurtActive: Boolean get() = superSpurtTimer > 0f
+    val windKmh: Float get() = windSpeedMps * 3.6f
 }
 
 private enum class TjkRaceScenario(val labelTr: String, val introCallTr: String) {
@@ -449,9 +511,31 @@ class RaceSimulationEngine(
     private val simplifiedDifficulty: Boolean = false,
     private val difficultyPreset: DifficultyPreset = if (simplifiedDifficulty) DifficultyPreset.RAHAT else DifficultyPreset.DENGELI,
     private val startReactionScore: Float = 0.7f,
-    private val timeCalibFactor: Float = 1.0f
+    private val timeCalibFactor: Float = 1.0f,
+    private val playerStablePerks: StablePerks = StablePerks()
 ) {
     private val rng = Mulberry32(seed)
+    private var windSpeedMps: Float = when (race.trackCondition) {
+        TrackCondition.AGIR -> 4.2f + rng.nextFloat() * 3.8f
+        TrackCondition.NEMLI, TrackCondition.YUMUSAK -> 2.4f + rng.nextFloat() * 3.2f
+        TrackCondition.IYI -> 0.8f + rng.nextFloat() * 2.6f
+    }
+    private var targetWindSpeedMps: Float = windSpeedMps
+    private val windAngleRad: Float = rng.nextFloat() * (2f * PI.toFloat())
+    private val windDirectionDeg: Float = Math.toDegrees(windAngleRad.toDouble()).toFloat()
+    private val weatherShiftRoll: Float = rng.nextFloat()
+    private val weatherShiftTriggerProgress: Float = 0.34f + rng.nextFloat() * 0.28f
+    private val weatherShiftTarget: TrackCondition? = if (race.distanceMeters >= 1200 && weatherShiftRoll < 0.58f) {
+        when (race.trackCondition) {
+            TrackCondition.IYI -> TrackCondition.NEMLI
+            TrackCondition.NEMLI -> if (weatherShiftRoll < 0.32f) TrackCondition.AGIR else TrackCondition.IYI
+            TrackCondition.YUMUSAK -> if (weatherShiftRoll < 0.36f) TrackCondition.AGIR else TrackCondition.NEMLI
+            TrackCondition.AGIR -> TrackCondition.NEMLI
+        }
+    } else null
+    private var weatherShiftDone: Boolean = false
+    private var weatherShiftBannerTimer: Float = 0f
+    private var weatherShiftBannerTr: String? = null
     private val runners = race.activeRunners
     private val laneCount = runners.size.coerceIn(4, 14)
     @Volatile
@@ -584,14 +668,25 @@ class RaceSimulationEngine(
             val vTop = vSprint * 1.03f
             val distScale = (race.distanceMeters / 1600f).coerceIn(0.84f, 1.32f)
             val staminaMetric = (effectiveQuality * 82f + (if ((r.weightKg ?: 57f) <= 56f) 18f else 8f)).coerceIn(20f, 100f)
-            val dMax = lerp(tuning.dMin, tuning.dMax, staminaMetric / 100f) * distScale
+            val isPlayer = r.compoundId == playerRunnerId
+            val moodRoll = rng.nextFloat()
+            val horseMood = when {
+                isPlayer && startReactionScore >= 0.90f -> HorseMood.COSKULU
+                isPlayer && startReactionScore <= 0.45f -> HorseMood.HUYSUZ
+                moodRoll < 0.22f -> HorseMood.COSKULU
+                moodRoll < 0.50f -> HorseMood.DENGELI
+                moodRoll < 0.72f -> HorseMood.SAKIN
+                moodRoll < 0.88f -> HorseMood.HIRSLI
+                else -> HorseMood.HUYSUZ
+            }
+            val stableStamMult = if (isPlayer) (1f + playerStablePerks.staminaBonus.coerceIn(0f, 0.08f)) else 1f
+            val dMax = lerp(tuning.dMin, tuning.dMax, staminaMetric / 100f) * distScale * stableStamMult
             val vol = r.scoring?.volatility ?: 0.35f
             val sigma = 0.005f + 0.010f * vol
             val dayForm = (rng.nextGaussian() * sigma).coerceIn(-0.025f, 0.025f)
 
             val gate = r.startBox.coerceIn(1, laneCount)
             val n0 = (0.6f + (gate - 1) * 1.15f).coerceIn(0.6f, track.widthW - 0.6f)
-            val isPlayer = r.compoundId == playerRunnerId
             val styleStartMult = when (r.style) {
                 RaceStyle.KACAK -> 1.12f
                 RaceStyle.ON_GRUP -> 1.05f
@@ -600,10 +695,11 @@ class RaceSimulationEngine(
                 RaceStyle.SURATLI_KAPANIS -> 0.91f
             }
             val startRocketMult = if (HorseAbility.START_ROKETI in r.abilities) 1.055f else 1.0f
+            val stableStartMult = if (isPlayer) (1f + playerStablePerks.startBonus.coerceIn(0f, 0.05f)) else 1f
             val kickV = if (isPlayer) {
-                vStart * (0.46f + startReactionScore * 0.42f) * (0.94f + 0.08f * styleStartMult) * startRocketMult
+                vStart * (0.46f + startReactionScore * 0.42f) * (0.94f + 0.08f * styleStartMult) * startRocketMult * horseMood.startBoost * stableStartMult
             } else {
-                vStart * (0.46f + rng.nextFloat() * 0.34f) * styleStartMult * startRocketMult
+                vStart * (0.46f + rng.nextFloat() * 0.34f) * styleStartMult * startRocketMult * horseMood.startBoost
             }
             val pose = track.pose(startS, n0)
             val morphRng = Mulberry32(Mulberry32.hash32(r.compoundId) xor 0x5A17C3L)
@@ -657,7 +753,8 @@ class RaceSimulationEngine(
                 startLuckPercent = luckPct,
                 animState = HorseAnimState.GATE_BREAK,
                 curvature = pose.curvature,
-                morphology = morph
+                morphology = morph,
+                mood = horseMood
             )
         }.toMutableList()
 
@@ -940,10 +1037,18 @@ class RaceSimulationEngine(
     }
 
     fun setWeatherCondition(cond: TrackCondition) {
+        weatherShiftDone = true
         pendingTrackCondition = cond
         if (cond != activeTrackCondition) {
+            val prev = activeTrackCondition
             activeTrackCondition = cond
             surfaceSpecs = SimConfig.surfaceMatrix(race.surface, cond)
+            targetWindSpeedMps = when (cond) {
+                TrackCondition.AGIR -> (targetWindSpeedMps + 2.4f).coerceIn(4.5f, 9.2f)
+                TrackCondition.NEMLI -> if (prev == TrackCondition.IYI) (targetWindSpeedMps + 1.5f).coerceIn(2.6f, 6.8f) else (targetWindSpeedMps - 1.2f).coerceIn(1.8f, 6.2f)
+                TrackCondition.YUMUSAK -> targetWindSpeedMps.coerceIn(2.0f, 6.4f)
+                TrackCondition.IYI -> (targetWindSpeedMps - 1.5f).coerceIn(0.8f, 3.6f)
+            }
             if (tick > 15) {
                 val msg = when (cond) {
                     TrackCondition.IYI -> "Güneş açtı! Pist zemini hızlanıyor, safkanlar tam tempo basıyor."
@@ -951,6 +1056,13 @@ class RaceSimulationEngine(
                     TrackCondition.YUMUSAK -> "Zemin yumuşadı, tutuş ve tempo dengesi değişiyor."
                     TrackCondition.AGIR -> "Şiddetli yağış pisti ağır çamura çevirdi! Enerji tüketimi yükseliyor."
                 }
+                weatherShiftBannerTr = when (cond) {
+                    TrackCondition.IYI -> "☀ Hava açtı • Zemin kuruyor"
+                    TrackCondition.NEMLI -> "🌧 Yağmur başladı • Pist nemleniyor"
+                    TrackCondition.YUMUSAK -> "💧 Zemin yumuşadı"
+                    TrackCondition.AGIR -> "⛈ Sağanak bastırdı • Pist ağırlaştı!"
+                }
+                weatherShiftBannerTimer = 5.5f
                 pendingManualEvents.add(
                     RaceEvent(
                         id = "WEATHER_${cond.name}_$tick",
@@ -1208,6 +1320,20 @@ class RaceSimulationEngine(
         val progressRatio = (playerPre.distanceMeters / max(1, race.distanceMeters)).coerceIn(0f, 1f)
         val currentPhase = resolvePhase(progressRatio)
 
+        // Smooth dynamic wind ramp & scheduled mid-race weather shift
+        if (weatherShiftBannerTimer > 0f) {
+            weatherShiftBannerTimer = max(0f, weatherShiftBannerTimer - dt)
+            if (weatherShiftBannerTimer <= 0f) weatherShiftBannerTr = null
+        }
+        windSpeedMps += (targetWindSpeedMps - windSpeedMps) * (dt * 0.65f).coerceIn(0f, 1f)
+        if (!weatherShiftDone && weatherShiftTarget != null && progressRatio >= weatherShiftTriggerProgress) {
+            setWeatherCondition(weatherShiftTarget)
+            if (pendingManualEvents.isNotEmpty()) {
+                events.addAll(pendingManualEvents)
+                pendingManualEvents.clear()
+            }
+        }
+
         if (tick == 1) {
             val pName = prettyHorseName(playerPre.runner.name)
             val pJockey = com.example.audio.SoundEngine.expandJockeyDisplayName(playerPre.runner.jockeyName)
@@ -1386,14 +1512,14 @@ class RaceSimulationEngine(
                 inStartingChute -> h.lateralN
                 h.isPlayer && controlMode == JockeyControlMode.AI_YARDIMCI && h.blockedLevel > 0.35f && abs(playerTargetLaneN - h.lateralN) < 0.35f -> {
                     // AI-assisted rider gently slips around immediate traffic unless user holds a manual steer line
-                    val clearLeft = (h.lateralN + 1.25f).coerceAtMost(track.widthW - 0.8f)
-                    val clearRight = (h.lateralN - 1.15f).coerceAtLeast(0.75f)
-                    val rightFree = horses.none { o ->
+                    val clearLeft = (h.lateralN - 1.15f).coerceAtLeast(0.75f)
+                    val clearRight = (h.lateralN + 1.25f).coerceAtMost(track.widthW - 0.8f)
+                    val leftFree = h.lateralN > 1.5f && horses.none { o ->
                         o.runner.compoundId != h.runner.compoundId &&
-                            abs(o.lateralN - clearRight) < 0.85f &&
+                            abs(o.lateralN - clearLeft) < 0.85f &&
                             abs(o.distanceMeters - h.distanceMeters) < 2.6f
                     }
-                    if (rightFree && h.lateralN > 1.5f) clearRight else clearLeft
+                    if (leftFree) clearLeft else clearRight
                 }
                 h.isPlayer && controlMode != JockeyControlMode.AI_OTOMATIK -> {
                     val laneSpacing = 1.15f
@@ -1491,10 +1617,17 @@ class RaceSimulationEngine(
                     h.effectiveQuality > 0.64f && h.staminaFraction > 0.42f -> 1.015f
                     else -> 1.0f
                 }
+                val remToWire = race.distanceMeters - h.distanceMeters
+                val duelSurge = if (remToWire in 15f..360f && h.duelIntensity > 0.25f && h.staminaFraction > 0.16f && h.blockedLevel < 0.25f) {
+                    1f + (h.duelIntensity * (0.010f + 0.012f * jockeySkill))
+                } else 1.0f
+                val clearLaneConfidence = if (remToWire in 40f..440f && h.blockedLevel < 0.05f && h.lateralN >= 2.2f && isCloserStyle) {
+                    1.008f
+                } else 1.0f
                 val rabbitFade = if ((h.runner.style == RaceStyle.KACAK || isRabbit) &&
                     h.staminaFraction < 0.22f && h.effectiveQuality < 0.64f
                 ) 0.935f else 1.0f
-                (aiIdeal * noise * scenarioBias * ekuriBias * tacticalMidAdj * lateBoost * rabbitFade * aiDiffBonus)
+                (aiIdeal * noise * scenarioBias * ekuriBias * tacticalMidAdj * lateBoost * duelSurge * clearLaneConfidence * rabbitFade * aiDiffBonus)
             }
 
             // 2) Friction circle: Corner speed cap vCorner = sqrt(a_lat * (R + n))
@@ -1502,16 +1635,30 @@ class RaceSimulationEngine(
             val inBend = curv > 0f
             val rEff = track.turnR + h.lateralN
             val railMasterMult = if (HorseAbility.BARIYER_USTASI in h.runner.abilities && h.lateralN <= 2.7f) 1.055f else 1.0f
-            val aLat = tuning.cornerALat * tuning.gripScale * surfaceSpecs.grip * railMasterMult
+            val stableGripMult = if (h.isPlayer) (1f + playerStablePerks.gripBonus.coerceIn(0f, 0.04f)) else 1.0f
+            val aLat = tuning.cornerALat * tuning.gripScale * surfaceSpecs.grip * railMasterMult * stableGripMult
             val vCorner = if (inBend) sqrt(aLat * rEff) else Float.POSITIVE_INFINITY
             val over = if (inBend) max(0f, h.speedMps / vCorner - 1f) else 0f
             vT = min(vT, vCorner * 1.05f)
 
-            // 3) Kilo, Surface, DayForm, Draft (extra slipstream pull for Stalkers & tucking), Grit Duel, TimeCalib
+            // 3) Kilo, Surface, Wind (headwind/tailwind), Kickback (wet dirt), Mood Spirit, Draft, Grit Duel, TimeCalib
             val weightKg = h.runner.weightKg ?: SimConfig.REF_KG
             val isTuckingDraft = ((h.isPlayer && (reinsHeld || !accelerating)) || h.runner.style == RaceStyle.ON_GRUP) && h.draftBonus > 0.008f
             val trafficAbilityMult = if (HorseAbility.TRAFIK_YARICI in h.runner.abilities) 1.25f else 1.0f
-            val draftPullMult = (if (isTuckingDraft) 0.56f else 0.40f) * trafficAbilityMult
+            val windX = cos(windAngleRad)
+            val windZ = sin(windAngleRad)
+            val fwdX = cos(h.yawRad)
+            val fwdZ = sin(h.yawRad)
+            // Positive = headwind (blowing into horse nose), Negative = tailwind
+            val headwindMps = -(windX * fwdX + windZ * fwdZ) * windSpeedMps
+            val crosswindMps = (-fwdZ * windX + fwdX * windZ) * windSpeedMps
+            // Slipstream draft becomes even more valuable against a headwind
+            val draftWindBoost = if (headwindMps > 0.5f) 1f + (headwindMps / 12f).coerceIn(0f, 0.55f) else 1f
+            val draftPullMult = (if (isTuckingDraft) 0.56f else 0.40f) * trafficAbilityMult * draftWindBoost
+            val draftShield = (1f - (h.draftBonus * 11f)).coerceIn(0.35f, 1f)
+            val windSpeedMult = (1f - (headwindMps * draftShield) * 0.0038f).coerceIn(0.968f, 1.028f)
+            val kickbackDrag = if (h.kickbackLevel > 0.02f) (1f - h.kickbackLevel * 0.022f) else 1f
+            val moodLateMult = if (hProgress >= 0.68f) h.mood.lateSpiritMult else 1f
             val stretchDuelGrit = if (race.distanceMeters - h.distanceMeters in 20f..260f &&
                 h.rank <= 2 && h.staminaFraction > 0.14f
             ) 1.014f else 1.0f
@@ -1520,6 +1667,9 @@ class RaceSimulationEngine(
                 surfaceSpecs.speed *
                 (1f + h.dayFormFactor) *
                 (1f + h.draftBonus * draftPullMult) *
+                windSpeedMult *
+                kickbackDrag *
+                moodLateMult *
                 stretchDuelGrit /
                 timeCalibFactor.coerceIn(0.85f, 1.15f)
 
@@ -1530,28 +1680,29 @@ class RaceSimulationEngine(
             var nextWhipSide = h.whipSide
             var aiWhipCost = 0f
 
-            // AI jockey competitive stretch whip trigger (elite TJK jockeys deploy up to 2 well-timed stretch whips!)
+            // AI jockey competitive stretch whip trigger (elite TJK jockeys deploy up to 2 well-timed stretch whips in duels or clear lanes!)
             val remDistAi = race.distanceMeters - h.distanceMeters
             val isCloserAi = h.runner.style == RaceStyle.BEKLEME || h.runner.style == RaceStyle.SURATLI_KAPANIS
             val aiJockeySkill = computeJockeySkillFactor(h.runner.jockeyName)
-            val whipWindow = if (isCloserAi) 445f else 405f
+            val whipWindow = if (isCloserAi) 460f else 415f
             val aiUsedWhips = aiWhipCounts[h.runner.compoundId] ?: 0
-            val aiMaxWhips = if (aiJockeySkill >= 0.86f) 2 else 1
+            val aiMaxWhips = if (aiJockeySkill >= 0.84f || h.duelIntensity > 0.45f) 2 else 1
+            val whipCadenceMod = if (h.duelIntensity > 0.40f) 68 else if (aiJockeySkill > 0.86f) 88 else 124
             if ((!h.isPlayer || controlMode == JockeyControlMode.AI_OTOMATIK) &&
                 aiUsedWhips < aiMaxWhips &&
                 remDistAi in 35f..whipWindow &&
                 nextWhipBoostT <= 0f &&
-                h.blockedLevel < 0.28f &&
-                h.staminaFraction > (if (isCloserAi) 0.15f else 0.19f) &&
-                (tick + h.runner.no * 37) % (if (aiJockeySkill > 0.86f) 92 else 130) == 0
+                h.blockedLevel < 0.22f &&
+                h.staminaFraction > (if (isCloserAi) 0.14f else 0.18f) &&
+                (tick + h.runner.no * 37) % whipCadenceMod == 0
             ) {
                 aiWhipCounts[h.runner.compoundId] = aiUsedWhips + 1
                 nextWhipSide = if ((aiUsedWhips % 2) == 0) "right" else "left"
                 nextWhipTimer = 0.54f
-                nextWhipBoostT = if (isCloserAi) 2.85f else 2.45f
+                nextWhipBoostT = if (isCloserAi) 2.95f else 2.55f
                 nextWhipBoostTotal = nextWhipBoostT
-                nextWhipBoostGain = (if (isCloserAi) 0.062f else 0.050f) * (0.96f + 0.12f * aiJockeySkill)
-                aiWhipCost = 2.3f
+                nextWhipBoostGain = (if (isCloserAi) 0.064f else 0.052f) * (0.96f + 0.13f * aiJockeySkill)
+                aiWhipCost = 2.15f
             }
 
             // Instantaneous peak surge followed by a smooth gradual taper down to normal pace
@@ -1600,7 +1751,8 @@ class RaceSimulationEngine(
             // 7) Head-First Lateral Steering & Critically Damped Spring Dynamics (120Hz)
             val aheadCurv = track.curvature(track.wrap(h.trackS + 14f))
             val bendHeadTarget = -((curv * 9.0f) + (aheadCurv * 11.0f))
-            val balanceAbilityMult = if (HorseAbility.DENGE_UZMANI in h.runner.abilities) 0.56f else 1.0f
+            val stableBalMult = if (h.isPlayer) (1f - playerStablePerks.balanceBonus.coerceIn(0f, 0.16f)) else 1.0f
+            val balanceAbilityMult = (if (HorseAbility.DENGE_UZMANI in h.runner.abilities) 0.56f else 1.0f) * stableBalMult
 
             val nextHeadYaw: Float
             val nextVn: Float
@@ -1616,11 +1768,11 @@ class RaceSimulationEngine(
                     val vRatio = (h.speedMps / h.topSpeedMps.coerceAtLeast(1f)).coerceIn(0f, 1.2f)
                     val gripFactor = surfaceSpecs.grip.coerceIn(0.75f, 1.08f)
                     val balFactor = (0.86f + 0.14f * h.balanceScore)
-                    val vLatMax = (3.05f * (0.50f + 0.50f * vRatio) * gripFactor * balFactor).coerceIn(1.35f, tuning.vnMax)
+                    val vLatMax = (3.25f * (0.54f + 0.46f * vRatio) * gripFactor * balFactor).coerceIn(1.45f, tuning.vnMax)
                     val vLatTarget = continuousSteerInput * vLatMax
-                    // Critically damped spring modulated by track surface traction: brisk lane slide (~0.32s engage, ~0.25s release)
-                    val tractionScale = (0.82f + 0.18f * gripFactor)
-                    val omega = (if (abs(continuousSteerInput) > 0.02f) 9.6f else 14.5f) * tractionScale
+                    // Critically damped spring modulated by track surface traction: crisp, responsive lateral slide with calm settle
+                    val tractionScale = (0.85f + 0.15f * gripFactor)
+                    val omega = (if (abs(continuousSteerInput) > 0.02f) 11.2f else 15.8f) * tractionScale
                     val springForce = -omega * omega * (h.lateralVel - vLatTarget) - 2f * omega * playerLatSpringAcc
                     playerLatSpringAcc += springForce * dt
                     // Real centrifugal corner slip when exceeding surface lateral grip
@@ -1628,13 +1780,20 @@ class RaceSimulationEngine(
                     val aGripLat = tuning.cornerALat * tuning.gripScale * surfaceSpecs.grip
                     val centripExcess = (aCentrip - aGripLat * 0.72f).coerceAtLeast(0f)
                     val cornerOutwardDrift = if (inBend && !inStartingChute) {
-                        (centripExcess * 0.62f + over * tuning.anMax * 0.32f) * dt
+                        (centripExcess * 0.58f + over * tuning.anMax * 0.28f) * dt
                     } else 0f
-                    var vnCandidate = (h.lateralVel + playerLatSpringAcc * dt + cornerOutwardDrift)
+                    val crosswindPush = if (!inStartingChute && abs(crosswindMps) > 1.8f) (crosswindMps * 0.042f * dt) else 0f
+                    var vnCandidate = (h.lateralVel + playerLatSpringAcc * dt + cornerOutwardDrift + crosswindPush)
                         .coerceIn(-tuning.vnMax, tuning.vnMax)
                     var nCandidate = h.lateralN + vnCandidate * dt
                     val minN = 0.6f
                     val maxN = track.widthW - 0.6f
+                    // Gentle cushion damping near inner/outer rail so gliding along the rail stays silky smooth
+                    if (nCandidate < minN + 0.45f && vnCandidate < -0.25f) {
+                        vnCandidate *= (1f - 3.5f * dt).coerceAtLeast(0.85f)
+                    } else if (nCandidate > maxN - 0.45f && vnCandidate > 0.25f) {
+                        vnCandidate *= (1f - 3.5f * dt).coerceAtLeast(0.85f)
+                    }
                     if (nCandidate <= minN) {
                         nCandidate = minN
                         if (vnCandidate < 0f) {
@@ -1655,7 +1814,7 @@ class RaceSimulationEngine(
                     val laneHeadTarget = (continuousSteerInput * 0.22f + (nextVn / vLatMax.coerceAtLeast(0.8f)) * 0.08f)
                         .coerceIn(-0.30f, 0.30f)
                     val targetHeadYaw = (laneHeadTarget + bendHeadTarget).coerceIn(-0.48f, 0.48f)
-                    nextHeadYaw = lerp(h.headYawRad, targetHeadYaw, (20.0f * dt).coerceIn(0f, 1f))
+                    nextHeadYaw = lerp(h.headYawRad, targetHeadYaw, (22.0f * dt).coerceIn(0f, 1f))
                 }
             } else {
                 val steerDelta = if (inStartingChute) 0f else (desiredN - h.lateralN)
@@ -1769,7 +1928,8 @@ class RaceSimulationEngine(
             val draftSaveFloor = if (isTuckingDraft || isHoldPace) 0.30f else 0.45f
             val draftSaveSlope = if (isTuckingDraft || isHoldPace) 7.5f else 5.5f
             val mudResilienceMult = if (activeTrackCondition == TrackCondition.AGIR && HorseAbility.DENGE_UZMANI in h.runner.abilities) 0.90f else 1.0f
-            val cost = zoneMul * surfaceSpecs.staminaDrainMult * mudResilienceMult * (1f + 4.4f * over) * max(draftSaveFloor, 1f - draftSaveSlope * h.draftBonus)
+            val moodEarlyCostMult = if (hProgress < 0.52f) h.mood.earlyStaminaMult else 1.0f
+            val cost = zoneMul * surfaceSpecs.staminaDrainMult * moodEarlyCostMult * mudResilienceMult * (1f + 4.4f * over) * max(draftSaveFloor, 1f - draftSaveSlope * h.draftBonus)
             val recBoost = (if (h.isPlayer && reinsHeld) 1.35f else 1.0f) * (if (innerRailClean) 1.15f else 1.0f)
             val extraLatStamina = if (abs(nextVn) > 0.4f) {
                 (abs(nextVn) - 0.4f) * (if (outwardInBend) 1.25f else 0.55f) * dt
@@ -2199,6 +2359,8 @@ class RaceSimulationEngine(
 
         val idealMinKmh = ((idealPlayerTarget - bandHalf) * 3.6f).coerceAtLeast(30f)
         val idealMaxKmh = ((idealPlayerTarget + bandHalf) * 3.6f).coerceAtLeast(idealMinKmh + 2f)
+        val pHeadWind = -(cos(windAngleRad) * cos(playerNow.yawRad) + sin(windAngleRad) * sin(playerNow.yawRad)) * windSpeedMps
+        val pCrossWind = (-sin(playerNow.yawRad) * cos(windAngleRad) + cos(playerNow.yawRad) * sin(windAngleRad)) * windSpeedMps
 
         return SimulationSnapshot(
             tick = tick,
@@ -2267,7 +2429,12 @@ class RaceSimulationEngine(
             consecutivePerfectWhips = consecutivePerfectWhips,
             lastWhipQuality = lastWhipQuality,
             whipSpamTriggerTick = whipSpamTriggerTick,
-            activeSteerInput = continuousSteerInput
+            activeSteerInput = continuousSteerInput,
+            windSpeedMps = windSpeedMps,
+            windDirectionDeg = windDirectionDeg,
+            playerHeadwindMps = pHeadWind,
+            playerCrosswindMps = pCrossWind,
+            weatherChangeAlertTr = weatherShiftBannerTr
         ) to events
     }
 
@@ -2353,6 +2520,9 @@ class RaceSimulationEngine(
             var nextVn = h.lateralVel
             var nextV = h.speedMps
             var nextCd = h.contactCooldown
+            var kickback = 0f
+            val isWetDirt = race.surface == SurfaceType.KUM &&
+                (activeTrackCondition == TrackCondition.NEMLI || activeTrackCondition == TrackCondition.YUMUSAK || activeTrackCondition == TrackCondition.AGIR)
 
             for (j in horses.indices) {
                 if (i == j) continue
@@ -2365,6 +2535,9 @@ class RaceSimulationEngine(
                 if (ds in 2.6f..7.0f && abs(dn) < 0.9f) {
                     val k = 1f - (ds - 2.6f) / (7.0f - 2.6f)
                     draft = max(draft, 0.05f * k)
+                    if (isWetDirt && abs(dn) < 0.72f) {
+                        kickback = max(kickback, k * (if (activeTrackCondition == TrackCondition.AGIR) 1.0f else 0.65f))
+                    }
                 }
 
                 // Ahead blocking -> speed cap
@@ -2427,68 +2600,158 @@ class RaceSimulationEngine(
                 blockedLevel = blocked,
                 isBoxedIn = boxed,
                 targetSpeedMps = if (vLim.isFinite()) vLim else h.targetSpeedMps,
-                contactCooldown = nextCd
+                contactCooldown = nextCd,
+                kickbackLevel = kickback
             )
         }
     }
 
     private fun chooseAiTargetN(h: HorseSimState, progressRatio: Float): Float {
+        // Staggered tactical evaluation per horse for lively, non-robotic pack movement; instant reaction if boxed/blocked
+        val urgent = h.isBoxedIn || h.blockedLevel > 0.30f
+        if (!urgent && (tick + h.runner.no * 5) % 12 != 0) {
+            return h.targetLaneN
+        }
+
         val jockeySkill = computeJockeySkillFactor(h.runner.jockeyName)
-        if ((h.isBoxedIn || h.blockedLevel > 0.18f) && (tick + h.runner.no * 7) % 16 == 0) {
-            val inN = (h.lateralN - 1.35f).coerceAtLeast(0.70f)
-            val clearIn = h.lateralN > 1.75f && horses.none { o ->
-                o.runner.compoundId != h.runner.compoundId &&
-                    abs(o.lateralN - inN) < 0.85f &&
-                    abs(o.distanceMeters - h.distanceMeters) < 2.8f
-            }
-            val outN = (h.lateralN + 1.40f).coerceAtMost(track.widthW - 0.8f)
-            val clearOut = horses.none { o ->
-                o.runner.compoundId != h.runner.compoundId &&
-                    abs(o.lateralN - outN) < 0.85f &&
-                    abs(o.distanceMeters - h.distanceMeters) < 2.8f
-            }
-            if (clearIn && progressRatio < 0.72f) return inN
-            if (clearOut) return outN
-            if (clearIn) return inN
-        }
-
-        // Stalkers & Mid-pack horses actively tuck behind faster horses for slipstream draft
-        if ((h.runner.style == RaceStyle.ON_GRUP || h.runner.style == RaceStyle.ORTA) &&
-            progressRatio in 0.12f..0.66f && tick % 40 == 0
-        ) {
-            val rabbit = horses.filter {
-                it.runner.compoundId != h.runner.compoundId &&
-                    (it.distanceMeters - h.distanceMeters) in 2.8f..6.5f
-            }.minByOrNull { abs(it.lateralN - h.lateralN) }
-            if (rabbit != null && abs(rabbit.lateralN - h.lateralN) in 0.4f..2.3f) {
-                return rabbit.lateralN.coerceIn(0.8f, track.widthW - 0.8f)
-            }
-        }
-
-        // Closers swing wide entering the homestretch for an unobstructed outside attack
         val isCloser = h.runner.style == RaceStyle.BEKLEME || h.runner.style == RaceStyle.SURATLI_KAPANIS
-        if (isCloser && progressRatio in 0.62f..0.84f && h.lateralN < 5.0f && tick % 50 == 0) {
-            val wideN = (h.lateralN + 1.80f).coerceAtMost(track.widthW - 1.2f)
-            val clearWide = horses.none { o ->
-                o.runner.compoundId != h.runner.compoundId &&
-                    abs(o.lateralN - wideN) < 0.9f &&
-                    abs(o.distanceMeters - h.distanceMeters) < 2.5f
+        val isStalker = h.runner.style == RaceStyle.ON_GRUP || h.runner.style == RaceStyle.ORTA
+        val remAi = race.distanceMeters - h.distanceMeters
+        val inFinalMove = remAi <= 470f || progressRatio >= 0.70f
+        val aheadBend = track.curvature(track.wrap(h.trackS + 18f)) > 0f || track.curvature(h.trackS) > 0f
+        val isWetDirt = race.surface == SurfaceType.KUM &&
+            (activeTrackCondition == TrackCondition.NEMLI || activeTrackCondition == TrackCondition.YUMUSAK || activeTrackCondition == TrackCondition.AGIR)
+
+        // Check nearby challenger for leader defensive shading in final 280m
+        var shadeOffset = 0f
+        if (h.rank == 1 && remAi in 40f..280f && h.staminaFraction > 0.18f) {
+            var bestGap = 999f
+            for (j in horses.indices) {
+                val o = horses[j]
+                if (o.runner.compoundId == h.runner.compoundId || o.finishTimeSeconds != null) continue
+                val gapBehind = h.distanceMeters - o.distanceMeters
+                val latDiff = o.lateralN - h.lateralN
+                if (gapBehind in 0.6f..4.6f && abs(latDiff) in 0.9f..2.8f && gapBehind < bestGap) {
+                    bestGap = gapBehind
+                    shadeOffset = if (latDiff > 0f) 0.55f else -0.55f
+                }
             }
-            if (clearWide) return wideN
         }
 
-        // Smart jockeys & Front-runners hug the inner rail cleanly when clear to save corner distance
-        val railThreshold = if (jockeySkill > 0.84f) 1.15f else 1.65f
-        if (h.lateralN > railThreshold && tick % 48 == 0 && (!isCloser || progressRatio < 0.58f)) {
-            val inN = (h.lateralN - 1.20f).coerceAtLeast(0.7f)
-            val clearIn = horses.none { o ->
-                o.runner.compoundId != h.runner.compoundId &&
-                    abs(o.lateralN - inN) < 0.85f &&
-                    abs(o.distanceMeters - h.distanceMeters) < 3.0f
+        val minN = 0.72f
+        val maxN = track.widthW - 0.85f
+        val baseN = h.lateralN
+        var bestN = h.targetLaneN.coerceIn(minN, maxN)
+        var bestScore = -1e9f
+
+        // Evaluate 5 tactical lane candidates (+ current target) with zero heap allocations
+        for (cIdx in 0..5) {
+            val candN = when (cIdx) {
+                0 -> h.targetLaneN.coerceIn(minN, maxN)
+                1 -> baseN.coerceIn(minN, maxN)
+                2 -> (baseN - 1.25f).coerceIn(minN, maxN)
+                3 -> (baseN + 1.25f).coerceIn(minN, maxN)
+                4 -> (baseN - 2.45f).coerceIn(minN, maxN)
+                else -> (baseN + 2.45f).coerceIn(minN, maxN)
             }
-            if (clearIn) return inN
+            // Skip duplicate clamped candidates except index 0/1
+            if (cIdx >= 2 && abs(candN - baseN) < 0.35f) continue
+
+            var score = 0f
+            var blockedAhead = false
+            var sideConflict = false
+            var draftGain = 0f
+            var kickbackPenalty = 0f
+
+            for (j in horses.indices) {
+                val o = horses[j]
+                if (o.runner.compoundId == h.runner.compoundId || o.finishTimeSeconds != null) continue
+                val ds = o.distanceMeters - h.distanceMeters
+                val dn = abs(o.lateralN - candN)
+
+                // Immediate side squeeze safety (stronger avoidance during sharp lane changes)
+                if (abs(ds) < 2.65f && dn < 0.88f) {
+                    sideConflict = true
+                    score -= (1.0f - dn / 0.88f) * 3.8f
+                }
+                // Forward traffic clearance lookahead up to 10.5m
+                if (ds > 0.2f && ds < 10.5f && dn < 1.05f) {
+                    val closingPenalty = if (o.speedMps < h.speedMps + 0.35f || inFinalMove) 1.0f else 0.45f
+                    val distFactor = 1.0f - (ds / 10.5f)
+                    score -= distFactor * distFactor * 4.4f * closingPenalty
+                    if (ds < 5.0f && dn < 0.90f) blockedAhead = true
+                }
+                // Mid-race slipstream draft value for stalkers & closers
+                if (!inFinalMove && progressRatio in 0.10f..0.68f && ds in 2.8f..7.2f && dn < 0.85f) {
+                    val k = 1.0f - (ds - 2.8f) / 4.4f
+                    draftGain = max(draftGain, k)
+                }
+                // Wet dirt kickback penalty directly behind a horse
+                if (isWetDirt && ds in 2.0f..7.5f && dn < 0.78f) {
+                    val k = 1.0f - (ds - 2.0f) / 5.5f
+                    kickbackPenalty = max(kickbackPenalty, k)
+                }
+                // Check clean crossing path between current lane and candidate lane
+                if (abs(candN - baseN) > 0.8f && abs(ds) < 2.3f) {
+                    val lo = min(baseN, candN)
+                    val hi = max(baseN, candN)
+                    if (o.lateralN in (lo + 0.15f)..(hi - 0.15f)) {
+                        score -= 1.85f
+                    }
+                }
+            }
+
+            // Inner-rail distance savings (especially valuable entering/inside curves and early/mid-race)
+            val railBiasWeight = when {
+                inFinalMove && isCloser -> -0.18f // Closers willingly swing off the rail to find daylight
+                inFinalMove && h.rank <= 2 -> 0.50f
+                aheadBend -> 0.95f * (0.70f + 0.45f * jockeySkill)
+                else -> 0.52f * (0.65f + 0.45f * jockeySkill)
+            }
+            score += (1.0f - ((candN - minN) / max(1f, maxN - minN))) * railBiasWeight
+
+            // Outside slingshot attack bonus in final 470m when lane is clear
+            if (inFinalMove && !blockedAhead && !sideConflict) {
+                if (isCloser && candN in 2.8f..7.5f) {
+                    score += 1.45f * (0.85f + 0.30f * jockeySkill)
+                } else if (isStalker && h.blockedLevel > 0.12f && candN > baseN + 0.8f) {
+                    score += 1.05f
+                }
+            }
+
+            // Tuck-in slipstream reward (unless heavy wet kickback makes it unattractive)
+            if (draftGain > 0f && !blockedAhead) {
+                val styleDraftPref = when (h.runner.style) {
+                    RaceStyle.ON_GRUP -> 1.55f
+                    RaceStyle.ORTA -> 1.25f
+                    RaceStyle.BEKLEME, RaceStyle.SURATLI_KAPANIS -> 0.95f
+                    RaceStyle.KACAK -> 0.25f
+                }
+                score += draftGain * styleDraftPref * (0.75f + 0.35f * jockeySkill)
+            }
+
+            // Avoid wet dirt kickback unless making a quick rail save
+            if (kickbackPenalty > 0f) {
+                score -= kickbackPenalty * (if (activeTrackCondition == TrackCondition.AGIR) 1.85f else 1.15f)
+            }
+
+            // Leader defensive shading
+            if (shadeOffset != 0f) {
+                val idealShade = (baseN + shadeOffset).coerceIn(minN, maxN)
+                score -= abs(candN - idealShade) * 0.42f
+            }
+
+            // Movement energy / lane-weave penalty + mild hysteresis toward current target to prevent jitter
+            val moveDist = abs(candN - baseN)
+            score -= moveDist * (if (inFinalMove && h.blockedLevel > 0.18f) 0.12f else 0.26f)
+            if (cIdx == 0) score += 0.28f
+
+            if (score > bestScore) {
+                bestScore = score
+                bestN = candN
+            }
         }
-        return h.targetLaneN
+        return bestN
     }
 
     private fun computePhaseTargetMps(h: HorseSimState, phase: RacePhase, progressRatio: Float): Float {

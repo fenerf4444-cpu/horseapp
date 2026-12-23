@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -110,6 +113,7 @@ fun LiveRaceScreen(
     onSwitchMode: (JockeyControlMode) -> Unit,
     onCycleCamera: () -> Unit,
     onSelectCamera: (ArenaCameraMode) -> Unit,
+    onToggleAutoTvDirector: () -> Unit = {},
     onAdjustOrbit: (Float, Float) -> Unit = { _, _ -> },
     onAdjustOrbitZoom: (Float) -> Unit = {},
     onSetOrbitPreset: (Float, Float, Float) -> Unit = { _, _, _ -> },
@@ -117,6 +121,11 @@ fun LiveRaceScreen(
     onToggleTuneOverlay: () -> Unit,
     onUpdateTuning: (SimTuningConfig) -> Unit,
     onPauseChanged: (Boolean) -> Unit,
+    onToggleReplayPause: () -> Unit = {},
+    onSetReplaySpeed: (Float) -> Unit = {},
+    onSeekReplayFraction: (Float) -> Unit = {},
+    onJumpReplayPhotoFinish: () -> Unit = {},
+    onOpenResultsFromReplay: () -> Unit = {},
     onAbandonRace: () -> Unit
 ) {
     val snap = state.liveSnapshot ?: return
@@ -492,6 +501,7 @@ fun LiveRaceScreen(
         if (!isCinemaViewingMode) {
             val isCompactHeight = maxHeight < 600.dp
             val bottomClearance = when {
+                state.isReplayMode && state.replayRecordedFrames.isNotEmpty() -> 142.dp
                 state.isReplayMode -> 16.dp
                 isCompactHeight -> 50.dp
                 else -> 62.dp
@@ -725,8 +735,68 @@ fun LiveRaceScreen(
             CameraPerspectiveBar(
                 selectedMode = state.selectedCameraMode,
                 onSelectCamera = onSelectCamera,
+                autoTvDirectorEnabled = state.autoTvDirectorEnabled,
+                onToggleAutoTvDirector = onToggleAutoTvDirector,
                 modifier = Modifier.fillMaxWidth()
             )
+
+            if (!isCinemaViewingMode) {
+                WindAndMoodStrip(
+                    snap = snap,
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                )
+            }
+
+            AnimatedVisibility(
+                visible = !isCinemaViewingMode && !snap.weatherChangeAlertTr.isNullOrBlank(),
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+            ) {
+                val alertText = snap.weatherChangeAlertTr.orEmpty()
+                val alertTint = when (snap.trackCondition) {
+                    TrackCondition.IYI -> ClaySunnyGold
+                    TrackCondition.NEMLI, TrackCondition.YUMUSAK -> NeonCyan
+                    TrackCondition.AGIR -> ClaySunnyOrange
+                }
+                val alertIcon = when (snap.trackCondition) {
+                    TrackCondition.IYI -> Icons.Default.WbSunny
+                    TrackCondition.NEMLI, TrackCondition.YUMUSAK -> Icons.Default.WaterDrop
+                    TrackCondition.AGIR -> Icons.Default.Thunderstorm
+                }
+                Row(
+                    modifier = Modifier
+                        .testTag("weather_change_banner")
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(Color(0xE00A162F), Color(0xE0070E20))
+                            )
+                        )
+                        .border(1.3.dp, alertTint.copy(alpha = 0.80f), RoundedCornerShape(50))
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = alertIcon,
+                        contentDescription = null,
+                        tint = alertTint,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = alertText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 0.3.sp
+                        ),
+                        color = alertTint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
 
             if (state.selectedCameraMode == ArenaCameraMode.ORBIT_360) {
                 Orbit360QuickBar(
@@ -739,22 +809,29 @@ fun LiveRaceScreen(
             }
 
             if (abs(thumbSteer) > 0.06f) {
+                val isLeft = thumbSteer < 0f
+                val steerStrength = abs(thumbSteer).coerceIn(0f, 1f)
+                val pillColor = if (isLeft) NeonCyan else ClaySunnyGold
                 Box(
                     modifier = Modifier
-                        .align(if (thumbSteer > 0f) Alignment.Start else Alignment.End)
+                        .align(if (isLeft) Alignment.Start else Alignment.End)
                         .clip(RoundedCornerShape(50))
                         .background(
                             Brush.horizontalGradient(
                                 listOf(Color(0xD90A1C3A), Color(0xD9071024))
                             )
                         )
-                        .border(1.3.dp, NeonCyan.copy(alpha = 0.85f), RoundedCornerShape(50))
+                        .border(
+                            width = (1.1f + steerStrength * 0.8f).dp,
+                            color = pillColor.copy(alpha = 0.65f + steerStrength * 0.30f),
+                            shape = RoundedCornerShape(50)
+                        )
                         .padding(horizontal = 13.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        text = if (thumbSteer > 0f) "◄ SOLA KAYDIR" else "SAĞA KAYDIR ►",
+                        text = if (isLeft) "◄ SOLA KAYDIR" else "SAĞA KAYDIR ►",
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Black, letterSpacing = 0.4.sp),
-                        color = NeonCyan
+                        color = pillColor
                     )
                 }
             }
@@ -764,6 +841,7 @@ fun LiveRaceScreen(
                 snap.isWhipSpooked,
                 snap.isSuperSpurtActive,
                 player.isBoxedIn,
+                player.isDrafting,
                 snap.aiCoachHintTr,
                 snap.isFinal30mPhotoZone,
                 snap.isSlowMoPhotoFinish,
@@ -780,12 +858,20 @@ fun LiveRaceScreen(
                     snap.isFinal30mPhotoZone || snap.isSlowMoPhotoFinish -> Pair("⚡ SON 30m FOTOFİNİŞ!", ArenaGold)
                     snap.isSuperSpurtActive -> Pair("🔥 SON SPURT AKTİF! (+%3 Tepe Hız)", ClaySunnyGold)
                     snap.isFlowActive -> Pair("🔥 FLOW AKTİF • Son Düzlük %${(player.finalSpurCharge * 100f).roundToInt()}", ArenaGold)
+                    player.isDrafting && !state.isReplayMode -> Pair("💨 RÜZGAR TÜNELİ • Güç tasarrufu", NeonCyan)
                     snap.elapsedSeconds < 5.0f && !state.isReplayMode -> Pair(FIRST_5S_RIDE_HINT, NeonCyan)
                     !subtitleText.isNullOrBlank() -> Pair(subtitleText, Color(0xFFE2E8F0))
                     else -> null
                 }
             }
-            if (!isCinemaViewingMode && calloutSpec != null) {
+            if (!isCinemaViewingMode && state.isLiveAiVoiceActive && !subtitleText.isNullOrBlank()) {
+                LiveAiCallerPill(
+                    subtitleText = subtitleText,
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .widthIn(max = 520.dp)
+                )
+            } else if (!isCinemaViewingMode && calloutSpec != null) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterHorizontally)
@@ -818,8 +904,26 @@ fun LiveRaceScreen(
             }
         }
 
-        // Kalıcı tek-el kontrol kılavuzu (ekranın en altı; dokunmayı engellemez)
-        if (!state.isReplayMode && state.selectedCameraMode != ArenaCameraMode.ORBIT_360) {
+        // Photo-Finish Slow-Motion Replay Scrubber Bar (when replaying recorded frames)
+        if (state.isReplayMode && state.replayRecordedFrames.isNotEmpty()) {
+            ReplayScrubberBar(
+                timelineIndex = state.replayTimelineIndex,
+                totalFrames = state.replayRecordedFrames.size,
+                elapsedSeconds = snap.elapsedSeconds,
+                isPaused = state.replayScrubPaused,
+                playbackSpeed = state.replayPlaybackSpeed,
+                onTogglePause = onToggleReplayPause,
+                onSetSpeed = onSetReplaySpeed,
+                onSeekFraction = onSeekReplayFraction,
+                onJumpPhotoFinish = onJumpReplayPhotoFinish,
+                onExitToResults = onOpenResultsFromReplay,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .widthIn(max = 680.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+            )
+        } else if (!state.isReplayMode && state.selectedCameraMode != ArenaCameraMode.ORBIT_360) {
             OneHandControlLegend(
                 inFinalStretch = inFinalStretch,
                 dimmed = thumbTouching,
@@ -832,7 +936,7 @@ fun LiveRaceScreen(
 
         // Bottom / Riding Surface Overlay: ONLY the floating translucent thumb ring when touched!
         FloatingThumbRingOverlay(
-            visible = thumbTouching && state.selectedCameraMode != ArenaCameraMode.ORBIT_360,
+            visible = thumbTouching && !state.isReplayMode && state.selectedCameraMode != ArenaCameraMode.ORBIT_360,
             thumbX = thumbX,
             thumbY = thumbY,
             steer = thumbSteer,

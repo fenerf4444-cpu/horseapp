@@ -65,23 +65,29 @@ import com.example.domain.Runner
 import com.example.domain.TrackCondition
 import com.example.player.MountEligibility
 import com.example.simulation.JockeyControlMode
+import com.example.ui.components.ClayButton
+import com.example.ui.components.ClayCard
 import com.example.ui.components.FintechBorderColor
-import com.example.ui.components.FintechHairlineColor
 import com.example.ui.components.FintechMetricItem
 import com.example.ui.components.FintechSymmetricRow
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassIconTile
 import com.example.ui.components.GlassPill
-import com.example.ui.components.GlassPrimaryButton
 import com.example.ui.components.ScoringFactorBreakdownGrid
 import com.example.ui.components.SilkBadge
 import com.example.ui.components.WeatherConditionCard
 import com.example.ui.components.toWeatherDisplayLabel
 import com.example.ui.theme.AmberWarn
 import com.example.ui.theme.ArenaGold
+import com.example.ui.theme.ClayCobalt
+import com.example.ui.theme.ClaySunnyGold
+import com.example.ui.theme.ClaySunnyOrange
+import com.example.ui.theme.ClaySurfaceBottom
+import com.example.ui.theme.ClaySurfaceTop
 import com.example.ui.theme.CrimsonDanger
 import com.example.ui.theme.EmeraldOk
 import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NightNavy
 import com.example.ui.theme.NightNavyElevated
 import com.example.viewmodel.DerbiUiState
 import kotlin.math.roundToInt
@@ -153,12 +159,14 @@ fun MountSelectionScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        GlassCard(
+                        ClayCard(
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("reroll_button"),
-                            onClick = onReroll,
-                            borderAccent = NeonCyan.copy(alpha = 0.45f)
+                            shape = RoundedCornerShape(20.dp),
+                            rimColor = ClayCobalt.copy(alpha = 0.58f),
+                            shadowElevation = 9.dp,
+                            onClick = onReroll
                         ) {
                             Row(
                                 modifier = Modifier
@@ -172,16 +180,19 @@ fun MountSelectionScreen(
                                 Text(
                                     text = if (mountState.rerollsRemaining > 0) "YENİLE (${mountState.rerollsRemaining})" else "OTOMATİK ÖNER",
                                     style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.ExtraBold,
                                     color = NeonCyan
                                 )
                             }
                         }
-                        GlassCard(
+                        ClayCard(
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("random_mount_button"),
-                            onClick = onPickRandom,
-                            borderAccent = ArenaGold.copy(alpha = 0.5f)
+                            shape = RoundedCornerShape(20.dp),
+                            rimColor = ClaySunnyGold.copy(alpha = 0.62f),
+                            shadowElevation = 9.dp,
+                            onClick = onPickRandom
                         ) {
                             Row(
                                 modifier = Modifier
@@ -190,12 +201,13 @@ fun MountSelectionScreen(
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.Casino, contentDescription = "Rastgele At", tint = ArenaGold, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.Casino, contentDescription = "Rastgele At", tint = ClaySunnyGold, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text(
                                     text = "RASTGELE AT (+%15)",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = ArenaGold
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = ClaySunnyGold
                                 )
                             }
                         }
@@ -266,10 +278,11 @@ fun MountSelectionScreen(
                                     val cFav = r.scoring?.favoriteRank
                                     val cPow = r.scoring?.powerScore ?: 0
                                     val cProb = ((r.scoring?.finalProbability ?: 0f) * 100f).roundToInt()
-                                    GlassCard(
+                                    ClayCard(
                                         modifier = Modifier.width(214.dp),
-                                        shape = RoundedCornerShape(14.dp),
-                                        borderAccent = NeonCyan.copy(alpha = 0.45f)
+                                        shape = RoundedCornerShape(18.dp),
+                                        rimColor = ClayCobalt.copy(alpha = 0.52f),
+                                        shadowElevation = 7.dp
                                     ) {
                                         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -299,9 +312,13 @@ fun MountSelectionScreen(
 
                 // Control Mode Selector
                 item {
-                    GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    ClayCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(22.dp),
+                        rimColor = ClaySunnyGold.copy(alpha = 0.35f)
+                    ) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Jokey Kontrol Modu", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                            Text("Jokey Kontrol Modu", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Black, color = Color.White)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 JockeyControlMode.entries.forEach { mode ->
                                     val active = state.controlMode == mode
@@ -309,17 +326,25 @@ fun MountSelectionScreen(
                                         modifier = Modifier
                                             .weight(1f)
                                             .testTag("mode_${mode.name}")
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(if (active) ArenaGold else Color(0x331E293B))
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(
+                                                if (active) Brush.verticalGradient(listOf(ClaySunnyGold, ClaySunnyOrange))
+                                                else Brush.verticalGradient(listOf(Color(0x66233A70), Color(0x88101D3D)))
+                                            )
+                                            .border(
+                                                1.dp,
+                                                if (active) Color.White.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.14f),
+                                                RoundedCornerShape(14.dp)
+                                            )
                                             .clickable { onSelectControlMode(mode) }
-                                            .padding(vertical = 10.dp, horizontal = 6.dp),
+                                            .padding(vertical = 12.dp, horizontal = 6.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
                                             text = mode.labelTr,
                                             style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (active) Color(0xFF050914) else Color.White
+                                            fontWeight = FontWeight.Black,
+                                            color = if (active) NightNavy else Color.White
                                         )
                                     }
                                 }
@@ -350,10 +375,13 @@ fun MountSelectionScreen(
                 // Full Race Field Row-by-Row with Sort & Style Filter Bar
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        GlassCard(
+                        ClayCard(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("toggle_full_field"),
+                            shape = RoundedCornerShape(20.dp),
+                            rimColor = ClaySunnyGold.copy(alpha = 0.42f),
+                            shadowElevation = 8.dp,
                             onClick = { showFullField = !showFullField }
                         ) {
                             Row(
@@ -477,7 +505,7 @@ fun MountSelectionScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
-                GlassPrimaryButton(
+                ClayButton(
                     text = if (selected != null) {
                         "BİN / START AL — #${selected.runner.no} ${selected.runner.name}"
                     } else {
@@ -547,9 +575,10 @@ private fun CoatAndSilkStudioCard(
     onSelectSilkHex: (String) -> Unit,
     onOpenCustomPicker: (String) -> Unit
 ) {
-    GlassCard(
+    ClayCard(
         modifier = Modifier.fillMaxWidth(),
-        borderAccent = NeonCyan.copy(alpha = 0.38f)
+        shape = RoundedCornerShape(22.dp),
+        rimColor = ClayCobalt.copy(alpha = 0.45f)
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
@@ -745,13 +774,15 @@ private fun FullFieldRunnerRow(
         else -> Color(0xFF94A3B8)
     }
 
-    GlassCard(
+    ClayCard(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("field_row_${r.no}"),
-        shape = RoundedCornerShape(12.dp),
-        borderAccent = if (isSelected) ArenaGold else FintechBorderColor,
-        tintColor = if (isSelected) Color(0xCC162547) else Color(0x99081022),
+        shape = RoundedCornerShape(18.dp),
+        topColor = if (isSelected) ClaySurfaceTop else ClaySurfaceTop.copy(alpha = 0.78f),
+        bottomColor = if (isSelected) Color(0xEE13244A) else ClaySurfaceBottom.copy(alpha = 0.88f),
+        rimColor = if (isSelected) ClaySunnyGold else Color.White.copy(alpha = 0.18f),
+        shadowElevation = if (isSelected) 10.dp else 5.dp,
         onClick = onSelect
     ) {
         Row(
@@ -826,20 +857,20 @@ private fun FullFieldRunnerRow(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
-                IconButton(onClick = onToggleCompare, modifier = Modifier.size(42.dp)) {
+                IconButton(onClick = onToggleCompare) {
                     Icon(
                         Icons.Default.CompareArrows,
                         contentDescription = "Karşılaştır",
                         tint = if (isCompared) NeonCyan else Color(0xFF64748B),
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                 }
-                IconButton(onClick = onOpenDetails, modifier = Modifier.size(42.dp)) {
+                IconButton(onClick = onOpenDetails) {
                     Icon(
                         Icons.Default.Info,
                         contentDescription = "Analiz",
                         tint = ArenaGold,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }
@@ -874,13 +905,15 @@ private fun RunnerGlassCard(
         null -> Color.Gray
     }
 
-    GlassCard(
+    ClayCard(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("runner_card_${r.no}"),
-        shape = RoundedCornerShape(16.dp),
-        borderAccent = if (isSelected) ArenaGold else FintechBorderColor,
-        tintColor = if (isSelected) Color(0xCC162547) else Color(0xAA0B1328),
+        shape = RoundedCornerShape(22.dp),
+        topColor = if (isSelected) ClaySurfaceTop else ClaySurfaceTop.copy(alpha = 0.88f),
+        bottomColor = if (isSelected) Color(0xF0152852) else ClaySurfaceBottom.copy(alpha = 0.94f),
+        rimColor = if (isSelected) ClaySunnyGold else Color.White.copy(alpha = 0.24f),
+        shadowElevation = if (isSelected) 13.dp else 8.dp,
         onClick = onSelect
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -1017,20 +1050,20 @@ private fun RunnerGlassCard(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    IconButton(onClick = onToggleCompare, modifier = Modifier.size(44.dp)) {
+                    IconButton(onClick = onToggleCompare) {
                         Icon(
                             Icons.Default.CompareArrows,
                             contentDescription = "Karşılaştır",
                             tint = if (isCompared) NeonCyan else Color(0xFF94A3B8),
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
-                    IconButton(onClick = onOpenDetails, modifier = Modifier.size(44.dp)) {
+                    IconButton(onClick = onOpenDetails) {
                         Icon(
                             Icons.Default.Info,
                             contentDescription = "14 Faktör Analizi",
                             tint = ArenaGold,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }

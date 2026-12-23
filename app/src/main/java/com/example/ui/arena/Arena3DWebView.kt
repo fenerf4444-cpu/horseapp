@@ -79,7 +79,8 @@ fun Arena3DWebView(
     orbitYawRad: Float = 0.68f,
     orbitPitchRad: Float = 0.30f,
     orbitDistanceM: Float = 5.4f,
-    orbitAutoRotate: Boolean = false
+    orbitAutoRotate: Boolean = false,
+    autoTvDirectorEnabled: Boolean = false
 ) {
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var mountWebView by remember { mutableStateOf(false) }
@@ -223,7 +224,8 @@ fun Arena3DWebView(
             cinematicFinishCam,
             showcaseHopTick,
             customCoatHex,
-            customSilkHex
+            customSilkHex,
+            autoTvDirectorEnabled
         ) {
             val wv = webViewRef ?: return@LaunchedEffect
             if (!pageLoaded) return@LaunchedEffect
@@ -259,7 +261,8 @@ fun Arena3DWebView(
                 emitWhip = emitWhip,
                 emitHop = emitHop,
                 customCoatHex = customCoatHex,
-                customSilkHex = customSilkHex
+                customSilkHex = customSilkHex,
+                autoTvDirectorEnabled = autoTvDirectorEnabled
             )
             wv.evaluateJavascript("if(window.updateArenaState)window.updateArenaState($payloadJson);", null)
         }
@@ -304,7 +307,8 @@ private fun buildArenaJsonPayload(
     emitWhip: Boolean,
     emitHop: Boolean,
     customCoatHex: String,
-    customSilkHex: String
+    customSilkHex: String,
+    autoTvDirectorEnabled: Boolean = false
 ): String {
     val root = JSONObject()
     val allowCinematic = cinematicFinishCam && !reducedMotion
@@ -313,6 +317,23 @@ private fun buildArenaJsonPayload(
         cameraMode == ArenaCameraMode.ORBIT_360 -> ArenaCameraMode.ORBIT_360
         snapshot?.isPostFinishCooldown == true && !reducedMotion -> ArenaCameraMode.PODIUM
         (snapshot?.isFinal30mPhotoZone == true || snapshot?.isSlowMoPhotoFinish == true) && allowCinematic -> ArenaCameraMode.PHOTO_FINISH
+        autoTvDirectorEnabled && snapshot != null && !reducedMotion -> {
+            val rem = (snapshot.raceDistanceMeters - snapshot.playerHorse.distanceMeters).coerceAtLeast(0f)
+            val sec = snapshot.elapsedSeconds
+            val pl = snapshot.playerHorse
+            when {
+                sec < 4.5f -> ArenaCameraMode.CHASE
+                rem <= 35f -> ArenaCameraMode.PHOTO_FINISH
+                rem <= 150f -> ArenaCameraMode.HERO_FINAL_200
+                kotlin.math.abs(pl.curvature) > 0.002f -> ArenaCameraMode.TV_BROADCAST
+                (pl.isDrafting || pl.duelIntensity > 0.45f) && ((sec / 6.0f).toInt() % 2 == 0) -> ArenaCameraMode.JOCKEY_FPV
+                else -> when ((sec / 7.5f).toInt() % 3) {
+                    0 -> ArenaCameraMode.TV_BROADCAST
+                    1 -> ArenaCameraMode.CHASE_WIDE
+                    else -> ArenaCameraMode.HELICAM
+                }
+            }
+        }
         (cameraMode == ArenaCameraMode.CHASE || cameraMode == ArenaCameraMode.CHASE_WIDE) && snapshot != null &&
             (snapshot.raceDistanceMeters - snapshot.playerHorse.distanceMeters) in 26f..112f &&
             allowCinematic -> ArenaCameraMode.HERO_FINAL_200
@@ -354,6 +375,8 @@ private fun buildArenaJsonPayload(
         root.put("remainingM", (snapshot.raceDistanceMeters - snapshot.playerHorse.distanceMeters).coerceAtLeast(0f).toDouble())
         root.put("isFlow", snapshot.isFlowActive && !reducedMotion)
         root.put("playerSpeedKmh", snapshot.playerHorse.speedKmh.toDouble())
+        root.put("windSpeedMps", snapshot.windSpeedMps.toDouble())
+        root.put("windDirectionDeg", snapshot.windDirectionDeg.toDouble())
         root.put("whipShake", emitWhip && !reducedMotion)
 
         if (emitCollision && !reducedMotion) {

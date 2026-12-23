@@ -33,14 +33,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.domain.Hippodrome
-import com.example.ui.components.GlassCard
+import com.example.ui.components.ClayCard
 import com.example.ui.components.GlassPill
 import com.example.ui.components.ProvenanceBanner
 import com.example.ui.theme.ArenaGold
+import com.example.ui.theme.ClayCobalt
+import com.example.ui.theme.ClaySunnyGold
+import com.example.ui.theme.ClaySurfaceBottom
+import com.example.ui.theme.ClaySurfaceTop
 import com.example.ui.theme.EmeraldOk
 import com.example.ui.theme.NeonCyan
 import com.example.viewmodel.DerbiUiState
@@ -87,7 +91,11 @@ fun HippodromeSelectScreen(
 
                 if (state.hippodromes.isEmpty()) {
                     item {
-                        GlassCard(modifier = Modifier.fillMaxWidth()) {
+                        ClayCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(24.dp),
+                            rimColor = ClaySunnyGold.copy(alpha = 0.42f)
+                        ) {
                             Column(
                                 modifier = Modifier.padding(18.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -95,7 +103,8 @@ fun HippodromeSelectScreen(
                                 Text(
                                     text = if (state.isLoadingProgram) "Hipodrom Programı Yükleniyor..." else "Bugün İçin Koşu Programı Bulunamadı",
                                     style = MaterialTheme.typography.titleMedium,
-                                    color = ArenaGold
+                                    fontWeight = FontWeight.Black,
+                                    color = ClaySunnyGold
                                 )
                                 Text(
                                     text = "Ana ekrandan tarih seçebilir veya Çevrimdışı TJK Programı ile hemen yarışa katılabilirsiniz.",
@@ -109,10 +118,16 @@ fun HippodromeSelectScreen(
 
                 items(state.hippodromes.size) { idx ->
                     val hip = state.hippodromes[idx]
-                    GlassCard(
+                    val accent = if (hip.isNightRace) ClayCobalt else ClaySunnyGold
+                    ClayCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("hippodrome_card_${hip.key}"),
+                        shape = RoundedCornerShape(24.dp),
+                        topColor = ClaySurfaceTop.copy(alpha = 0.92f),
+                        bottomColor = ClaySurfaceBottom.copy(alpha = 0.95f),
+                        rimColor = accent.copy(alpha = 0.48f),
+                        shadowElevation = 12.dp,
                         onClick = { onSelectHippodrome(hip) }
                     ) {
                         Column(modifier = Modifier.padding(16.dp)) {
@@ -123,31 +138,34 @@ fun HippodromeSelectScreen(
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(40.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(
-                                                (if (hip.isNightRace) NeonCyan else ArenaGold).copy(alpha = 0.16f)
-                                            )
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(accent.copy(alpha = 0.20f))
                                             .border(
-                                                1.dp,
-                                                (if (hip.isNightRace) NeonCyan else ArenaGold).copy(alpha = 0.45f),
-                                                RoundedCornerShape(12.dp)
+                                                1.3.dp,
+                                                accent.copy(alpha = 0.58f),
+                                                RoundedCornerShape(14.dp)
                                             ),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
-                                            painter = painterResource(R.drawable.ic_horse_emblem),
+                                            painter = androidx.compose.ui.res.painterResource(R.drawable.ic_horse_emblem),
                                             contentDescription = null,
-                                            tint = if (hip.isNightRace) NeonCyan else ArenaGold,
-                                            modifier = Modifier.size(22.dp)
+                                            tint = accent,
+                                            modifier = Modifier.size(23.dp)
                                         )
                                     }
-                                    Text(hip.name, style = MaterialTheme.typography.titleLarge, color = Color.White)
+                                    Text(
+                                        hip.name,
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Black,
+                                        color = Color.White
+                                    )
                                 }
                                 GlassPill(
                                     text = if (hip.isNightRace) "Gece" else "Gündüz",
@@ -157,16 +175,16 @@ fun HippodromeSelectScreen(
                                             if (hip.isNightRace) Icons.Default.NightsStay else Icons.Default.WbSunny,
                                             contentDescription = null,
                                             tint = if (hip.isNightRace) NeonCyan else ArenaGold,
-                                            modifier = Modifier.height(14.dp)
+                                            modifier = Modifier.size(14.dp)
                                         )
                                     }
                                 )
                             }
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(8.dp))
                             Text(
                                 text = "${hip.city} • İlk Koşu: ${hip.firstRaceTime}",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = Color(0xFFDCE6F7)
                             )
                             Spacer(Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -174,14 +192,14 @@ fun HippodromeSelectScreen(
                                     GlassPill(text = "${hip.raceCount} Koşu", color = EmeraldOk)
                                 }
                                 hip.surfacesSummary.forEach { surf ->
-                                    GlassPill(text = surf.labelTr, color = Color(0xFFCBD5E1))
+                                    GlassPill(text = surf.labelTr, color = Color(0xFFE2E8F0))
                                 }
                             }
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 text = hip.profile.notesTr,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
                             )
                         }
                     }

@@ -191,19 +191,19 @@ fun GlassPill(
     icon: (@Composable () -> Unit)? = null
 ) {
     Surface(
-        modifier = modifier.shadow(elevation = 6.dp, shape = RoundedCornerShape(50), ambientColor = color, spotColor = color),
+        modifier = modifier.shadow(elevation = 4.dp, shape = RoundedCornerShape(50), ambientColor = Color.Black, spotColor = Color.Black),
         shape = RoundedCornerShape(50),
-        color = color.copy(alpha = 0.22f),
+        color = Color(0xDC081122),
         border = BorderStroke(
-            1.2.dp,
-            Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.55f), color.copy(alpha = 0.72f)))
+            1.dp,
+            Brush.verticalGradient(listOf(color.copy(alpha = 0.72f), color.copy(alpha = 0.36f)))
         )
     ) {
         Row(
             modifier = Modifier
                 .background(
                     Brush.verticalGradient(
-                        listOf(color.copy(alpha = 0.18f), Color.Transparent)
+                        listOf(color.copy(alpha = 0.18f), color.copy(alpha = 0.06f))
                     )
                 )
                 .padding(horizontal = 11.dp, vertical = 5.dp),
@@ -218,7 +218,8 @@ fun GlassPill(
                 text = text,
                 style = MaterialTheme.typography.labelSmall,
                 color = color,
-                fontWeight = FontWeight.ExtraBold
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1
             )
         }
     }
@@ -315,30 +316,47 @@ fun ProvenanceBanner(
     GlassCard(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
-        tintColor = color.copy(alpha = 0.10f),
-        borderAccent = color.copy(alpha = 0.50f),
+        tintColor = Color(0xE8091324),
+        borderAccent = color.copy(alpha = 0.62f),
         blurRadius = 12.dp
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(color.copy(alpha = 0.16f), Color.Transparent)
+                    )
+                )
+                .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(icon, contentDescription = provenance.source.labelTr, tint = color, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = "${provenance.source.labelTr} • ${provenance.programDate} ($timeStr)",
-                style = MaterialTheme.typography.labelSmall,
-                color = color,
-                fontWeight = FontWeight.Bold
-            )
-            if (provenance.note.isNotBlank()) {
-                Spacer(Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(color.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = provenance.source.labelTr, tint = color, modifier = Modifier.size(16.dp))
+            }
+            Spacer(Modifier.width(9.dp))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
-                    text = "— ${provenance.note}",
+                    text = "${provenance.source.labelTr} • ${provenance.programDate} ($timeStr)",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
                     maxLines = 1
                 )
+                if (provenance.note.isNotBlank()) {
+                    Text(
+                        text = provenance.note,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = Color(0xFFCBD5E1),
+                        maxLines = 1
+                    )
+                }
             }
         }
     }
@@ -474,17 +492,18 @@ fun AudioHudControl(
             verticalAlignment = Alignment.CenterVertically
         ) {
             GlassCard(
-                shape = RoundedCornerShape(50),
+                shape = RoundedCornerShape(14.dp),
+                tintColor = Color(0xE00A1324),
                 onClick = { expanded = !expanded },
                 modifier = Modifier
                     .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                     .testTag("audio_slider_toggle_button"),
-                borderAccent = if (isMuted) CrimsonDanger.copy(alpha = 0.6f) else NeonCyan.copy(alpha = 0.55f)
+                borderAccent = if (isMuted) CrimsonDanger.copy(alpha = 0.7f) else ArenaGold.copy(alpha = 0.40f)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Icon(
                         imageVector = if (isMuted || masterVolume <= 0.01f) {
